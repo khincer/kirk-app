@@ -1,0 +1,86 @@
+# Offline-First Personal Organizer
+
+## Summary
+Build a private personal hub for Android and Windows, using Rust for app logic and a React + TypeScript UI inside Tauri v2. V1 covers reminders, events, and read-only GitHub tracking. Email inbox sync and specialized workflows stay out of v1.
+
+## Data Model
+- Entities: events, reminders, categories, sync state. Payments, birthdays, medical appointments, job applications, and email-linked reminders are modeled through shared categories and notes.
+- Every record has a client-generated UUID, `user_id`, `created_at`, `updated_at`, and a `deleted_at` tombstone (no hard deletes until the tombstone has synced everywhere).
+- Every syncable field carries its own revision (hybrid logical clock), so concurrent edits can be compared per field.
+- Recurrence: daily, weekly on selected days, monthly on a day of month, yearly, each with an optional end date. Store as an RRULE subset so it can grow later. No per-occurrence exceptions in v1.
+- Time: store instants in UTC plus an IANA time zone. Each item is either:
+  - **Floating**: fires at the same wall-clock time wherever the user is (routines, medication).
+  - **Fixed**: pinned to its original time zone (appointments, calls).
+  - Each category defines a default; the user can override per item.
+
+## Local Storage and Encryption
+- Encrypted SQLite (SQLCipher via `rusqlite` with bundled SQLCipher).
+- Database key is generated on first run and protected by the OS:
+  - Android: Android Keystore through a small native Tauri plugin.
+  - Windows: DPAPI.
+- The GitHub credential is stored separately in the same OS-protected storage, never in the database or in Supabase.
+
+## Sync (Supabase)
+- Supabase Auth with email/password. Initial sign-in requires network access.
+- Server data is readable by Supabase (no end-to-end encryption). Every table enforces Row Level Security on `user_id`; this is accepted for v1 and documented as a privacy tradeoff.
+- Push: local changes go to a durable outbox table. Each outbox entry is idempotent (keyed by record ID + field revision) so retries after a dropped connection never double-apply.
+- Pull: fetch changes since the last server cursor; apply per field.
+- Conflict handling:
+  - Concurrent edits to **different fields** merge automatically.
+  - Concurrent edits to the **same field** keep both values and surface the record in a conflict list for manual resolution. Nothing is silently overwritten.
+  - A delete concurrent with an edit is treated as a conflict, not a silent resurrection or loss.
+
+## Notifications
+- Reminders are scheduled locally and fire without network access.
+- Android:
+  - Uses Tauri's notification plugin scheduling.
+  - Request exact-alarm permission (`SCHEDULE_EXACT_ALARM` / `USE_EXACT_ALARM`) on Android 12+.
+  - Reschedule all pending reminders on boot (`BOOT_COMPLETED`), after sync, and after any edit.
+  - Doze mode may delay delivery; document it as a known limitation.
+- Windows:
+  - The app runs as a system-tray process, launched at login (autostart).
+  - Tauri desktop notifications are immediate-only, so the tray process owns a scheduler that fires due reminders.
+  - On startup, show any reminders that came due while the process was not running.
+  - The UI shows a clear "reminders paused" state if the scheduler is not running.
+- Re-register scheduled reminders whenever recurrence, time zone, or sync changes affect them.
+
+## GitHub (Read-Only)
+- Authenticate via a GitHub App using the device flow: no client secret in the binary.
+- App permissions: read-only metadata and pull requests only.
+- Show the user's repositories and PRs awaiting their review (search `review-requested:@me`).
+- Cache the last results locally. When offline or when a refresh fails, show cached data with a "last updated" timestamp and a stale indicator.
+
+## Sign-Out
+- If the outbox has pending changes, show the count and offer: sync now, or discard them explicitly.
+- After sign-out, wipe the local database, the database key, cached GitHub data, and the GitHub credential.
+
+## UI
+- Visual inspiration only: Soft UI dashboard style (card-based overview, clear navigation, responsive layouts). Do not import its component stack.
+- Screens: overview dashboard, reminders/events list, item editor (recurrence, floating/fixed time), categories, conflict list, GitHub panel, settings (sync status, notification status, sign-out).
+
+## Tests and Acceptance
+- Create, edit, complete, delete, and categorize reminders/events while offline; data persists after restart.
+- Queued changes sync after reconnecting; a retried push does not duplicate changes.
+- Two devices offline:
+  - Edit different fields of the same reminder → merged automatically.
+  - Edit the same field → both values visible in the conflict list until resolved.
+  - Edit on one, delete on the other → surfaced as a conflict.
+- Recurrence: daily/weekly/monthly/yearly generate correct next occurrences, honor end dates, and handle month-end days (e.g. the 31st).
+- Time zones: a floating reminder fires at the same local time after a zone change; a fixed one keeps its original instant.
+- Android: reminders fire offline, and still fire after a device reboot.
+- Windows: reminders fire while the tray process runs; missed reminders appear on next start; "reminders paused" shows when it is not running.
+- GitHub: device-flow sign-in works; repositories and pending reviews load and refresh; offline shows cached data marked stale.
+- Sign-in, sign-out, and per-user isolation (RLS) across devices; sign-out with pending changes warns, then wipes local data and keys.
+
+## Assumptions
+- V1 is for one private user. Previously synced data remains usable offline.
+- "Email" means a reminder with a link or note, not inbox access.
+- GitHub access is strictly read-only.
+- Supabase can read synced data; RLS is the isolation boundary.
+- Windows reminders require the tray process to be running.
+
+## Key Learnings
+1. Offline-first needs local storage plus a durable, idempotent sync queue; Supabase alone does not provide offline operation.
+2. Per-field revisions are what make "merge different fields, flag same-field conflicts" possible; record-level timestamps are not enough.
+3. Tauri's scheduled notifications differ by platform, so Windows background delivery is an explicit v1 requirement.
+4. Classic GitHub OAuth cannot give read-only access to private repos; a GitHub App can.
