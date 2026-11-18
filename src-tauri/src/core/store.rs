@@ -19,6 +19,10 @@ use super::domain::{
 use super::hlc::{Hlc, HlcClock};
 use super::merge::Conflict;
 
+mod remote;
+
+pub use remote::{ApplyReport, ConflictChoice, PushChange, RemoteFieldValue};
+
 /// Key for an encrypted database.
 ///
 /// ENCRYPTION SEAM: the plan requires SQLCipher (`rusqlite` with
@@ -53,6 +57,12 @@ pub enum StoreError {
     NotFound(Uuid),
     #[error("record already exists: {0}")]
     AlreadyExists(Uuid),
+    #[error("conflict not found: {0}")]
+    ConflictNotFound(i64),
+    #[error("conflict {0} has no field to resolve (recorded before sync tracking)")]
+    UnresolvableConflict(i64),
+    #[error("invalid remote data: {0}")]
+    InvalidRemote(String),
     #[error(transparent)]
     Validation(#[from] ValidationError),
     #[error(transparent)]
@@ -63,21 +73,21 @@ pub enum StoreError {
 
 pub type StoreResult<T> = Result<T, StoreError>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RecordType {
     Item,
     Category,
 }
 
 impl RecordType {
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Item => "item",
             Self::Category => "category",
         }
     }
 
-    fn parse(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         [Self::Item, Self::Category]
             .into_iter()
             .find(|t| t.as_str() == s)
@@ -99,12 +109,17 @@ pub struct OutboxEntry {
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredConflict {
     pub id: i64,
+    pub record_type: RecordType,
     pub record_id: Uuid,
+    /// The field the conflict is about (`deleted` for delete-vs-edit).
+    /// `None` only for conflicts saved through [`Store::save_conflicts`].
+    pub field: Option<String>,
     pub conflict: Conflict,
 }
 
 /// Ordered schema migrations; `PRAGMA user_version` records how many ran.
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE categories (
     id                    TEXT PRIMARY KEY NOT NULL,
     name                  TEXT NOT NULL,
@@ -169,7 +184,29 @@ CREATE TABLE conflicts (
     detail     TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
-"#];
+"#,
+    r#"
+-- Sync conflicts know which field they block and what the server holds, so
+-- they can be resolved into a new edit whose base is the server revision.
+ALTER TABLE conflicts ADD COLUMN record_type  TEXT NOT NULL DEFAULT 'item';
+ALTER TABLE conflicts ADD COLUMN field        TEXT;
+ALTER TABLE conflicts ADD COLUMN remote_value TEXT;
+ALTER TABLE conflicts ADD COLUMN remote_rev   TEXT;
+CREATE UNIQUE INDEX conflicts_open_field ON conflicts (record_id, field)
+    WHERE field IS NOT NULL;
+
+-- Fields of records not known locally yet, held until every field arrived
+-- (a pull page or a push batch may split a record).
+CREATE TABLE remote_staging (
+    record_type TEXT NOT NULL,
+    record_id   TEXT NOT NULL,
+    field       TEXT NOT NULL,
+    value       TEXT NOT NULL,
+    rev         TEXT NOT NULL,
+    PRIMARY KEY (record_id, field)
+);
+"#,
+];
 
 const STATE_NODE_ID: &str = "node_id";
 const STATE_LAST_HLC: &str = "last_hlc";
@@ -305,11 +342,7 @@ impl Store {
 
     /// Returns the item even if it is tombstoned.
     pub fn get_item(&self, id: Uuid) -> StoreResult<Option<Item>> {
-        let sql = format!("SELECT {} FROM items WHERE id = ?1", item_columns());
-        Ok(self
-            .conn
-            .query_row(&sql, [id.to_string()], item_from_row)
-            .optional()?)
+        query_item(&self.conn, id)
     }
 
     /// Live (non-tombstoned) items ordered by `starts_at`.
@@ -402,14 +435,7 @@ impl Store {
     }
 
     pub fn get_category(&self, id: Uuid) -> StoreResult<Option<Category>> {
-        let sql = format!(
-            "SELECT {} FROM categories WHERE id = ?1",
-            category_columns()
-        );
-        Ok(self
-            .conn
-            .query_row(&sql, [id.to_string()], category_from_row)
-            .optional()?)
+        query_category(&self.conn, id)
     }
 
     /// Live (non-tombstoned) categories ordered by name.
@@ -459,19 +485,23 @@ impl Store {
     }
 
     /// Removes acknowledged entries and records their revisions as the
-    /// server-acknowledged base revisions. Unknown ids are ignored, so a
-    /// retried acknowledgement is harmless.
+    /// server-acknowledged base revisions. Older entries for the same field
+    /// are removed too: the server now holds a newer value, so they are
+    /// superseded. Unknown ids are ignored, so a retried acknowledgement is
+    /// harmless.
     pub fn ack_outbox(&mut self, ids: &[i64]) -> StoreResult<()> {
         let tx = self.conn.transaction()?;
         {
             let mut select =
                 tx.prepare("SELECT record_id, field, rev FROM outbox WHERE id = ?1")?;
+            // The server holds exactly the acknowledged revision, so the base
+            // is set unconditionally (even if a remote revision sorted higher).
             let mut upsert_base = tx.prepare(
                 "INSERT INTO base_revs (record_id, field, rev) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (record_id, field) DO UPDATE SET rev = excluded.rev
-                 WHERE excluded.rev > base_revs.rev",
+                 ON CONFLICT (record_id, field) DO UPDATE SET rev = excluded.rev",
             )?;
-            let mut delete = tx.prepare("DELETE FROM outbox WHERE id = ?1")?;
+            let mut delete =
+                tx.prepare("DELETE FROM outbox WHERE record_id = ?1 AND field = ?2 AND id <= ?3")?;
             for id in ids {
                 let entry = select
                     .query_row([id], |r| {
@@ -484,7 +514,7 @@ impl Store {
                     .optional()?;
                 if let Some((record_id, field, rev)) = entry {
                     upsert_base.execute(params![record_id, field, rev])?;
-                    delete.execute([id])?;
+                    delete.execute(params![record_id, field, id])?;
                 }
             }
         }
@@ -536,24 +566,31 @@ impl Store {
         Ok(())
     }
 
+    /// Open (unresolved) conflicts, oldest first.
     pub fn list_conflicts(&self) -> StoreResult<Vec<StoredConflict>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, record_id, detail FROM conflicts ORDER BY id")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, record_type, record_id, field, detail FROM conflicts ORDER BY id",
+        )?;
         let rows = stmt
             .query_map([], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, String>(4)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         rows.into_iter()
-            .map(|(id, record_id, detail)| {
+            .map(|(id, record_type, record_id, field, detail)| {
                 Ok(StoredConflict {
                     id,
-                    record_id: parse_uuid(1, &record_id)?,
+                    record_type: RecordType::parse(&record_type).ok_or_else(|| {
+                        conversion_error(1, format!("unknown record type {record_type}"))
+                    })?,
+                    record_id: parse_uuid(2, &record_id)?,
+                    field,
                     conflict: serde_json::from_str(&detail)?,
                 })
             })
@@ -611,6 +648,23 @@ fn enqueue_outbox(
         ],
     )?;
     Ok(inserted == 1)
+}
+
+fn query_item(conn: &Connection, id: Uuid) -> StoreResult<Option<Item>> {
+    let sql = format!("SELECT {} FROM items WHERE id = ?1", item_columns());
+    Ok(conn
+        .query_row(&sql, [id.to_string()], item_from_row)
+        .optional()?)
+}
+
+fn query_category(conn: &Connection, id: Uuid) -> StoreResult<Option<Category>> {
+    let sql = format!(
+        "SELECT {} FROM categories WHERE id = ?1",
+        category_columns()
+    );
+    Ok(conn
+        .query_row(&sql, [id.to_string()], category_from_row)
+        .optional()?)
 }
 
 // ----- row encoding -----
@@ -827,7 +881,7 @@ mod tests {
     #[test]
     fn open_in_memory_runs_migrations() {
         let store = Store::open_in_memory().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 1);
+        assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len() as u32);
         assert!(!store.node_id().is_empty());
     }
 
@@ -1132,7 +1186,7 @@ mod tests {
         };
         for _ in 0..3 {
             let store = Store::open(&path, None).unwrap();
-            assert_eq!(store.schema_version().unwrap(), 1);
+            assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len() as u32);
             assert_eq!(store.list_items().unwrap(), vec![item.clone()]);
         }
     }

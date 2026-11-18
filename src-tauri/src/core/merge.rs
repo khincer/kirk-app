@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::domain::{FieldRevs, Item, ItemField, ItemFieldValue};
+use super::domain::{CategoryField, FieldRevs, Item, ItemField, ItemFieldValue};
 use super::hlc::Hlc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +24,14 @@ pub struct FieldConflict {
     pub remote_value: ItemFieldValue,
 }
 
+/// Same-field conflict on a category; values are the synced JSON encoding.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CategoryFieldConflict {
+    pub field: CategoryField,
+    pub local_value: serde_json::Value,
+    pub remote_value: serde_json::Value,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Conflict {
     /// The same field was changed on both sides to different values.
@@ -32,6 +40,13 @@ pub enum Conflict {
     DeleteVsEdit {
         deleted_side: Side,
         edited_fields: Vec<ItemField>,
+    },
+    /// [`Conflict::Field`] for a category.
+    CategoryField(CategoryFieldConflict),
+    /// [`Conflict::DeleteVsEdit`] for a category.
+    CategoryDeleteVsEdit {
+        deleted_side: Side,
+        edited_fields: Vec<CategoryField>,
     },
 }
 
