@@ -2,6 +2,7 @@
 
 pub mod domain;
 pub mod hlc;
+pub mod keys;
 pub mod merge;
 pub mod recurrence;
 pub mod store;

@@ -78,9 +78,13 @@ impl From<StoreError> for CommandError {
             StoreError::NotFound(_) | StoreError::ConflictNotFound(_) => ErrorCode::NotFound,
             StoreError::UnresolvableConflict(_) => ErrorCode::Unresolvable,
             StoreError::AlreadyExists(_) | StoreError::InvalidRemote(_) => ErrorCode::InvalidInput,
-            StoreError::EncryptionUnsupported | StoreError::Sqlite(_) | StoreError::Json(_) => {
-                ErrorCode::Storage
-            }
+            StoreError::WrongKey
+            | StoreError::FileState(_)
+            | StoreError::Migration(_)
+            | StoreError::Key(_)
+            | StoreError::Io(_)
+            | StoreError::Sqlite(_)
+            | StoreError::Json(_) => ErrorCode::Storage,
         };
         Self::new(code, err.to_string())
     }

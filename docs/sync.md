@@ -180,7 +180,11 @@ not create its own copies.
 - Wiping (`Store::wipe_all`) deletes items, categories, outbox, base
   revisions, conflicts, staging, all sync state (cursor, owner, clock) and
   the local reminder log (see `notifications.md`), then `VACUUM`s the file.
-  The stored session is removed too.
+  The app's store (opened with `Store::open_protected`) then deletes the
+  database file and its key and continues in place with a new key and an
+  empty file, behind the same `Arc<Mutex<Store>>` the sync worker, reminder
+  scheduler and GitHub service share (see `storage.md`). The stored session
+  is removed too.
 - The store records its owner (`owner_user_id`). If a different user signs in
   on a device that still holds another user's data, it is wiped first.
 

@@ -3,6 +3,7 @@ pub mod core;
 #[cfg(desktop)]
 pub mod desktop;
 pub mod github;
+pub mod keys;
 pub mod notify;
 pub mod sync;
 
@@ -141,11 +142,21 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
-            // No encryption key yet: SQLCipher lands in a later slice.
+            // Encrypted with a key kept by the platform key store; a
+            // plaintext database from an older version is encrypted here.
+            // Any problem stops the start instead of creating an empty
+            // database next to data that could not be opened.
             // Default categories are created after an account's first sync
             // (see `LiveSyncConfig::seed`), not here, so a second device does
             // not race the first one with its own copies.
-            let store = Arc::new(Mutex::new(Store::open(dir.join(DB_FILE), None)?));
+            let store = Store::open_protected(dir.join(DB_FILE), keys::platform_key_store(&dir))
+                .inspect_err(|err| {
+                    eprintln!(
+                        "could not open the local database in {}: {err}",
+                        dir.display()
+                    );
+                })?;
+            let store = Arc::new(Mutex::new(store));
             let reminders = scheduler(store.clone(), app.handle());
             let sync = live_sync(store.clone(), app.handle().clone(), reminders.clone())?;
             if let Some(sync) = &sync {
