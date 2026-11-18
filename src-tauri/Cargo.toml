@@ -29,6 +29,11 @@ chrono-tz = { version = "0.10.4", features = ["serde"] }
 thiserror = "2.0.21"
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "rustls", "query"] }
 
+# Session storage in Windows Credential Manager. Other platforms keep the
+# session in memory for now (see src/sync/secrets.rs).
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
+
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

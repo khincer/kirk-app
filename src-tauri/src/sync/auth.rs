@@ -1,10 +1,9 @@
-//! Email/password client for Supabase Auth (GoTrue).
+//! Email/password client for Supabase Auth (GoTrue), behind the [`AuthApi`]
+//! port so session logic can be tested with a fake.
 //!
-//! Sessions are kept in memory only; persisting them in OS-protected storage
-//! is a later slice.
+//! Persisting sessions is the job of [`super::SessionManager`].
 
 use std::fmt;
-use std::time::Duration;
 
 use chrono::Utc;
 use reqwest::blocking::Client;
@@ -12,16 +11,15 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::supabase::check;
+use super::supabase::{Api, check, http_client};
 use super::{SyncError, SyncResult};
-
-const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Session {
     pub access_token: String,
     pub refresh_token: String,
     pub user_id: Uuid,
+    pub email: String,
     /// Unix seconds at which the access token expires.
     pub expires_at: i64,
 }
@@ -59,6 +57,8 @@ impl fmt::Debug for AuthClient {
 #[derive(Deserialize)]
 struct WireUser {
     id: Uuid,
+    #[serde(default)]
+    email: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -78,10 +78,12 @@ impl WireSession {
             (None, Some(secs)) => Utc::now().timestamp() + secs,
             (None, None) => return Err(missing("expiry")),
         };
+        let user = self.user.ok_or_else(|| missing("user"))?;
         Ok(Session {
             access_token: self.access_token.ok_or_else(|| missing("access token"))?,
             refresh_token: self.refresh_token.ok_or_else(|| missing("refresh token"))?,
-            user_id: self.user.ok_or_else(|| missing("user"))?.id,
+            user_id: user.id,
+            email: user.email.unwrap_or_default(),
             expires_at,
         })
     }
@@ -91,7 +93,7 @@ impl AuthClient {
     /// `base_url` is the project URL, `api_key` the anon/publishable key.
     pub fn new(base_url: impl Into<String>, api_key: impl Into<String>) -> SyncResult<Self> {
         Ok(Self {
-            http: Client::builder().timeout(TIMEOUT).build()?,
+            http: http_client()?,
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             api_key: api_key.into(),
         })
@@ -108,7 +110,7 @@ impl AuthClient {
             .header("apikey", &self.api_key)
             .json(&body)
             .send()?;
-        let wire: WireSession = check(response)?.json()?;
+        let wire: WireSession = check(response, Api::Auth)?.json()?;
         wire.into_session()
     }
 
@@ -140,15 +142,42 @@ impl AuthClient {
 
     /// Revokes the session's refresh tokens. The access token itself stays
     /// valid until it expires (JWTs cannot be recalled).
-    pub fn sign_out(&self, session: &Session) -> SyncResult<()> {
+    pub fn sign_out(&self, access_token: &str) -> SyncResult<()> {
         let response = self
             .http
             .post(self.url("logout"))
             .header("apikey", &self.api_key)
-            .bearer_auth(&session.access_token)
+            .bearer_auth(access_token)
             .send()?;
-        check(response)?;
+        check(response, Api::Auth)?;
         Ok(())
+    }
+}
+
+/// The auth operations [`super::SessionManager`] needs.
+pub trait AuthApi: Send + Sync {
+    fn sign_up(&self, email: &str, password: &str) -> SyncResult<Session>;
+    fn sign_in(&self, email: &str, password: &str) -> SyncResult<Session>;
+    fn refresh(&self, refresh_token: &str) -> SyncResult<Session>;
+    /// Revokes the session's refresh tokens on the server.
+    fn sign_out(&self, access_token: &str) -> SyncResult<()>;
+}
+
+impl AuthApi for AuthClient {
+    fn sign_up(&self, email: &str, password: &str) -> SyncResult<Session> {
+        AuthClient::sign_up(self, email, password)
+    }
+
+    fn sign_in(&self, email: &str, password: &str) -> SyncResult<Session> {
+        AuthClient::sign_in(self, email, password)
+    }
+
+    fn refresh(&self, refresh_token: &str) -> SyncResult<Session> {
+        AuthClient::refresh(self, refresh_token)
+    }
+
+    fn sign_out(&self, access_token: &str) -> SyncResult<()> {
+        AuthClient::sign_out(self, access_token)
     }
 }
 
@@ -162,6 +191,7 @@ mod tests {
             access_token: "secret-access".into(),
             refresh_token: "secret-refresh".into(),
             user_id: Uuid::nil(),
+            email: "a@example.com".into(),
             expires_at: 0,
         };
         let shown = format!("{session:?}");

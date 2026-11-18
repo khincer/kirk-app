@@ -211,6 +211,9 @@ CREATE TABLE remote_staging (
 const STATE_NODE_ID: &str = "node_id";
 const STATE_LAST_HLC: &str = "last_hlc";
 const STATE_SERVER_CURSOR: &str = "server_cursor";
+const STATE_OWNER_USER_ID: &str = "owner_user_id";
+const STATE_DEFAULTS_SEEDED: &str = "defaults_seeded";
+const STATE_LAST_SYNCED_AT: &str = "last_synced_at";
 
 pub struct Store {
     conn: Connection,
@@ -551,6 +554,79 @@ impl Store {
         put_state(&self.conn, STATE_SERVER_CURSOR, cursor)
     }
 
+    /// Records with at least one pending change (what the user thinks of as
+    /// "unsynced changes"), including changes held by a conflict.
+    pub fn pending_record_count(&self) -> StoreResult<u64> {
+        let count: i64 =
+            self.conn
+                .query_row("SELECT COUNT(DISTINCT record_id) FROM outbox", [], |r| {
+                    r.get(0)
+                })?;
+        Ok(count as u64)
+    }
+
+    pub fn conflict_count(&self) -> StoreResult<u64> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM conflicts", [], |r| r.get(0))?;
+        Ok(count as u64)
+    }
+
+    /// The account whose data this database holds; `None` until the first
+    /// sign-in (or after [`Store::wipe_all`]).
+    pub fn owner_user_id(&self) -> StoreResult<Option<Uuid>> {
+        get_state(&self.conn, STATE_OWNER_USER_ID)?
+            .map(|id| {
+                Uuid::parse_str(&id)
+                    .map_err(|_| StoreError::InvalidRemote(format!("invalid owner id {id:?}")))
+            })
+            .transpose()
+    }
+
+    pub fn set_owner_user_id(&mut self, user_id: Uuid) -> StoreResult<()> {
+        put_state(&self.conn, STATE_OWNER_USER_ID, &user_id.to_string())
+    }
+
+    /// Whether the default categories were offered to this account already.
+    pub fn defaults_seeded(&self) -> StoreResult<bool> {
+        Ok(get_state(&self.conn, STATE_DEFAULTS_SEEDED)?.is_some())
+    }
+
+    pub fn mark_defaults_seeded(&mut self) -> StoreResult<()> {
+        put_state(&self.conn, STATE_DEFAULTS_SEEDED, "1")
+    }
+
+    /// RFC 3339 time of the last completed sync round.
+    pub fn last_synced_at(&self) -> StoreResult<Option<String>> {
+        get_state(&self.conn, STATE_LAST_SYNCED_AT)
+    }
+
+    pub fn set_last_synced_at(&mut self, at: &str) -> StoreResult<()> {
+        put_state(&self.conn, STATE_LAST_SYNCED_AT, at)
+    }
+
+    /// Deletes every record, pending change, conflict, base revision and all
+    /// sync state (cursor, owner, clock), then compacts the file so deleted
+    /// pages do not linger on disk. The device gets a new HLC node id.
+    pub fn wipe_all(&mut self) -> StoreResult<()> {
+        let node = Uuid::new_v4().to_string();
+        let tx = self.conn.transaction()?;
+        tx.execute_batch(
+            "DELETE FROM items;
+             DELETE FROM categories;
+             DELETE FROM outbox;
+             DELETE FROM base_revs;
+             DELETE FROM conflicts;
+             DELETE FROM remote_staging;
+             DELETE FROM sync_state;",
+        )?;
+        put_state(&tx, STATE_NODE_ID, &node)?;
+        tx.commit()?;
+        self.clock = HlcClock::new(node);
+        self.conn.execute_batch("VACUUM")?;
+        Ok(())
+    }
+
     // ----- conflicts -----
 
     pub fn save_conflicts(&mut self, record_id: Uuid, conflicts: &[Conflict]) -> StoreResult<()> {
@@ -876,6 +952,82 @@ mod tests {
         item.time_mode = TimeMode::Fixed;
         item.recurrence = Some(Recurrence::monthly(31).unwrap());
         item
+    }
+
+    #[test]
+    fn wipe_all_empties_every_table_and_starts_a_new_node() {
+        let mut store = Store::open_in_memory().unwrap();
+        let owner = Uuid::new_v4();
+        store.set_owner_user_id(owner).unwrap();
+        store.mark_defaults_seeded().unwrap();
+        store.set_last_synced_at("2026-11-18T10:00:00Z").unwrap();
+        let item = store.create_item(&new_item("Private", 4)).unwrap();
+        store
+            .create_category(&Category::new("Work", TimeMode::Fixed).unwrap())
+            .unwrap();
+        store.set_server_cursor("42").unwrap();
+        store
+            .save_conflicts(
+                item.id,
+                &[Conflict::DeleteVsEdit {
+                    deleted_side: crate::core::merge::Side::Remote,
+                    edited_fields: vec![ItemField::Notes],
+                }],
+            )
+            .unwrap();
+        let old_node = store.node_id().to_owned();
+
+        store.wipe_all().unwrap();
+
+        assert!(store.list_items().unwrap().is_empty());
+        assert!(store.get_item(item.id).unwrap().is_none());
+        assert!(store.list_categories().unwrap().is_empty());
+        assert_eq!(store.pending_outbox_count().unwrap(), 0);
+        assert_eq!(store.conflict_count().unwrap(), 0);
+        assert_eq!(store.server_cursor().unwrap(), None);
+        assert_eq!(store.owner_user_id().unwrap(), None);
+        assert!(!store.defaults_seeded().unwrap());
+        assert_eq!(store.last_synced_at().unwrap(), None);
+        assert_eq!(store.item_base_revs(item.id).unwrap(), FieldRevs::new());
+        assert_ne!(store.node_id(), old_node);
+        // Still usable afterwards.
+        store.create_item(&new_item("Next", 5)).unwrap();
+    }
+
+    #[test]
+    fn wipe_all_persists_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        {
+            let mut store = Store::open(&path, None).unwrap();
+            store.create_item(&new_item("Private", 4)).unwrap();
+            store.wipe_all().unwrap();
+        }
+        let store = Store::open(&path, None).unwrap();
+        assert!(store.list_items().unwrap().is_empty());
+        assert_eq!(store.pending_outbox_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn owner_user_id_round_trips() {
+        let mut store = Store::open_in_memory().unwrap();
+        assert_eq!(store.owner_user_id().unwrap(), None);
+        let owner = Uuid::new_v4();
+        store.set_owner_user_id(owner).unwrap();
+        assert_eq!(store.owner_user_id().unwrap(), Some(owner));
+    }
+
+    #[test]
+    fn pending_record_count_counts_records_not_fields() {
+        let mut store = Store::open_in_memory().unwrap();
+        assert_eq!(store.pending_record_count().unwrap(), 0);
+        let item = store.create_item(&new_item("One", 4)).unwrap();
+        store.create_item(&new_item("Two", 5)).unwrap();
+        let mut edited = item.clone();
+        edited.title = "One, edited".into();
+        store.update_item(&edited).unwrap();
+        assert_eq!(store.pending_record_count().unwrap(), 2);
+        assert!(store.pending_outbox_count().unwrap() > 2);
     }
 
     #[test]

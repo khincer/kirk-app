@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { AccountGate } from "../features/account/account";
+import { SignInScreen } from "../features/account/SignInScreen";
 import { AgendaPage } from "../features/agenda/AgendaPage";
 import { SyncReviewPage } from "../features/conflicts/SyncReviewPage";
 import { GitHubPage } from "../features/github/GitHubPage";
@@ -25,7 +27,13 @@ export function App({ env, sampleData = false }: Props) {
     <EnvProvider env={env}>
       <ToastProvider>
         <IconSprite />
-        <Screens sampleData={sampleData} />
+        <AccountGate
+          signIn={(session, onSignedIn) => (
+            <SignInScreen session={session} onSignedIn={onSignedIn} sampleData={sampleData} />
+          )}
+        >
+          <Screens sampleData={sampleData} />
+        </AccountGate>
       </ToastProvider>
     </EnvProvider>
   );

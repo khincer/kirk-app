@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { useEnv } from "./env";
 import { PAGE_LABELS, type Route } from "./routes";
+import { SyncIndicator } from "../features/account/SyncIndicator";
 import { Icon, type IconName } from "../shared/ui/Icon";
 
 interface NavLink {
@@ -111,7 +112,10 @@ export function AppShell({ route, conflictCount, dueCount, sampleData, children 
             Workspace <span aria-hidden="true">/</span>{" "}
             <strong>{PAGE_LABELS[route.page]}</strong>
           </p>
-          <p className="topbar-date">{dateLine}</p>
+          <div className="topbar-tools">
+            <p className="topbar-date">{dateLine}</p>
+            <SyncIndicator />
+          </div>
         </header>
         <main className="page" key={route.page}>
           {children}

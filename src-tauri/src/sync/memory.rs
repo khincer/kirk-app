@@ -1,8 +1,8 @@
 //! In-memory server implementing the same compare-and-set rules as
 //! `public.push_changes`, for engine unit tests.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard};
 
 use serde_json::Value as Json;
 use uuid::Uuid;
@@ -32,7 +32,7 @@ struct State {
 
 #[derive(Default)]
 pub struct MemoryTransport {
-    state: RefCell<State>,
+    state: Mutex<State>,
 }
 
 impl MemoryTransport {
@@ -40,30 +40,34 @@ impl MemoryTransport {
         Self::default()
     }
 
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
+
     /// The next push is applied, but its response is lost.
     pub fn drop_next_push_response(&self) {
-        self.state.borrow_mut().drop_next_push_response = true;
+        self.state().drop_next_push_response = true;
     }
 
     /// Writes `value` (as another device would) right before the next push.
     pub fn write_before_next_push(&self, value: RemoteFieldValue) {
-        self.state.borrow_mut().before_next_push.push(value);
+        self.state().before_next_push.push(value);
     }
 
     pub fn pull_calls(&self) -> Vec<(i64, usize)> {
-        self.state.borrow().pull_calls.clone()
+        self.state().pull_calls.clone()
     }
 
     pub fn push_calls(&self) -> usize {
-        self.state.borrow().push_calls
+        self.state().push_calls
     }
 
     pub fn row_count(&self) -> usize {
-        self.state.borrow().rows.len()
+        self.state().rows.len()
     }
 
     pub fn last_seq(&self) -> i64 {
-        self.state.borrow().last_seq
+        self.state().last_seq
     }
 }
 
@@ -90,7 +94,7 @@ impl State {
 
 impl SyncTransport for MemoryTransport {
     fn push(&self, changes: &[PushChange]) -> SyncResult<PushOutcome> {
-        let mut state = self.state.borrow_mut();
+        let mut state = self.state();
         state.push_calls += 1;
         for v in std::mem::take(&mut state.before_next_push) {
             state.write((v.record_type, v.record_id, v.field), v.value, v.rev);
@@ -110,7 +114,7 @@ impl SyncTransport for MemoryTransport {
     }
 
     fn pull(&self, cursor: i64, limit: usize) -> SyncResult<Vec<RemoteFieldValue>> {
-        let mut state = self.state.borrow_mut();
+        let mut state = self.state();
         state.pull_calls.push((cursor, limit));
         let mut rows: Vec<RemoteFieldValue> = state
             .rows

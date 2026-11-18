@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   ApiError,
   type Category,
@@ -11,6 +12,10 @@ import {
   type ListQuery,
   type OccurrencesQuery,
   type OrganizerApi,
+  type Session,
+  type SignOutMode,
+  type SignOutPreview,
+  type SyncStatus,
 } from "./types";
 
 /** Rust commands reject with `{ code, message }`; anything else is a transport failure. */
@@ -52,5 +57,20 @@ export function createTauriApi(currentZone: () => string): OrganizerApi {
     listConflicts: () => call<Conflict[]>("list_conflicts"),
     resolveConflict: (id: number, keep: ConflictKeep) =>
       call<void>("resolve_conflict", { id, keep }),
+
+    getSession: () => call<Session>("get_session"),
+    signIn: (email, password) => call<Session>("sign_in", { email, password }),
+    signUp: (email, password) => call<Session>("sign_up", { email, password }),
+    signOutPreview: () => call<SignOutPreview>("sign_out_preview"),
+    signOut: (mode: SignOutMode) => call<void>("sign_out", { mode }),
+    syncNow: () => call<SyncStatus>("sync_now"),
+    getSyncStatus: () => call<SyncStatus>("get_sync_status"),
+    onSyncStatus(listener) {
+      // `listen` resolves asynchronously; unsubscribing before it does still detaches.
+      const unlisten = listen<SyncStatus>("sync-status", (event) => listener(event.payload));
+      return () => {
+        void unlisten.then((stop) => stop());
+      };
+    },
   };
 }

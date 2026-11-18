@@ -103,13 +103,13 @@ fn auth_sign_up_sign_in_refresh_and_sign_out() {
 
     assert!(matches!(
         auth.sign_in(&email, "wrong-password"),
-        Err(SyncError::Http { status: 400, .. })
+        Err(SyncError::Auth { status: 400, .. })
     ));
 
-    auth.sign_out(&refreshed).unwrap();
+    auth.sign_out(&refreshed.access_token).unwrap();
     assert!(matches!(
         auth.refresh(&refreshed.refresh_token),
-        Err(SyncError::Http { .. })
+        Err(SyncError::Auth { .. })
     ));
 }
 

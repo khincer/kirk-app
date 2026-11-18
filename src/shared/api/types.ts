@@ -90,7 +90,52 @@ export type OccurrencesQuery =
   | { itemId: string; count: number }
   | { draft: ItemInput; count: number };
 
-export type ErrorCode = "validation" | "not_found" | "invalid_input" | "unresolvable" | "storage";
+export type ErrorCode =
+  | "validation"
+  | "not_found"
+  | "invalid_input"
+  | "unresolvable"
+  | "storage"
+  | "invalid_credentials"
+  | "account_exists"
+  | "weak_password"
+  | "auth"
+  | "offline"
+  | "server"
+  | "not_configured"
+  | "not_signed_in"
+  | "sync_incomplete";
+
+// ----- account and sync (src-tauri/src/commands/account.rs, sync/live.rs) -----
+
+export type SessionState = "signed_in" | "signed_out" | "not_configured";
+
+export interface Session {
+  state: SessionState;
+  email: string | null;
+  /** The server ended the previous session; the user has to sign in again. */
+  expired: boolean;
+}
+
+export type SyncState = "idle" | "syncing" | "offline" | "error" | "signed_out" | "not_configured";
+
+export interface SyncStatus {
+  state: SyncState;
+  /** RFC 3339 time of the last completed sync. */
+  lastSyncedAt: string | null;
+  /** Records with changes that have not reached the server. */
+  pendingCount: number;
+  conflictCount: number;
+  message?: string;
+}
+
+export interface SignOutPreview {
+  pendingCount: number;
+  conflictCount: number;
+}
+
+/** `sync_first` refuses to sign out while changes remain unsynced. */
+export type SignOutMode = "sync_first" | "discard";
 
 export class ApiError extends Error {
   readonly code: ErrorCode;
@@ -118,4 +163,16 @@ export interface OrganizerApi {
   deleteCategory(id: string): Promise<void>;
   listConflicts(): Promise<Conflict[]>;
   resolveConflict(id: number, keep: ConflictKeep): Promise<void>;
+
+  getSession(): Promise<Session>;
+  signIn(email: string, password: string): Promise<Session>;
+  /** Creates the account and signs in. */
+  signUp(email: string, password: string): Promise<Session>;
+  signOutPreview(): Promise<SignOutPreview>;
+  /** Signs out and erases this device's data. */
+  signOut(mode: SignOutMode): Promise<void>;
+  syncNow(): Promise<SyncStatus>;
+  getSyncStatus(): Promise<SyncStatus>;
+  /** Calls `listener` on every sync status change; returns an unsubscribe function. */
+  onSyncStatus(listener: (status: SyncStatus) => void): () => void;
 }

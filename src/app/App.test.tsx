@@ -39,10 +39,11 @@ function seedItem(title: string, extra: Partial<SeedItem> = {}): SeedItem {
 
 const categoryId = (name: string) => defaultCategories().find((c) => c.name === name)!.id;
 
-function renderApp(build: (state: InMemoryState) => void = () => {}) {
+async function renderApp(build: (state: InMemoryState) => void = () => {}) {
   const api = createInMemoryApi({
     now: () => NOW,
     currentZone: () => ZONE,
+    autoSyncMs: null,
     seed: () => {
       const state: InMemoryState = { categories: defaultCategories(), items: [], conflicts: [] };
       build(state);
@@ -51,6 +52,8 @@ function renderApp(build: (state: InMemoryState) => void = () => {}) {
   });
   const preferences = memoryPreferenceStore();
   render(<App env={{ api, zone: () => ZONE, now: () => NOW, preferences }} />);
+  // The app opens once the session has loaded.
+  await screen.findByRole("navigation", { name: "Main" });
   return { api, preferences, user: userEvent.setup() };
 }
 
@@ -78,7 +81,7 @@ beforeEach(() => {
 
 describe("reminder editor", () => {
   it("creates a reminder that shows up in today's list", async () => {
-    const { user } = renderApp();
+    const { user } = await renderApp();
     await goTo(user, "Reminders");
     const dialog = await openNewReminder(user);
 
@@ -94,7 +97,7 @@ describe("reminder editor", () => {
   });
 
   it("refuses to save without a title and says why", async () => {
-    const { user } = renderApp();
+    const { user } = await renderApp();
     await goTo(user, "Reminders");
     const dialog = await openNewReminder(user);
 
@@ -108,7 +111,7 @@ describe("reminder editor", () => {
   });
 
   it("closes from the close button without saving", async () => {
-    const { user, api } = renderApp();
+    const { user, api } = await renderApp();
     const dialog = await openNewReminder(user);
     await user.type(within(dialog).getByLabelText("Title"), "Draft only");
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
@@ -118,7 +121,7 @@ describe("reminder editor", () => {
   });
 
   it("edits an existing reminder opened from its row", async () => {
-    const { user } = renderApp((s) => s.items.push(seedItem("Water the plants")));
+    const { user } = await renderApp((s) => s.items.push(seedItem("Water the plants")));
     await goTo(user, "Reminders");
 
     await user.click(await screen.findByRole("button", { name: "Water the plants" }));
@@ -139,7 +142,7 @@ describe("reminder editor", () => {
   });
 
   it("deletes a reminder after confirming", async () => {
-    const { user, api } = renderApp((s) => s.items.push(seedItem("Old errand")));
+    const { user, api } = await renderApp((s) => s.items.push(seedItem("Old errand")));
     await goTo(user, "Reminders");
     await user.click(await screen.findByRole("button", { name: "Old errand" }));
     const dialog = await screen.findByRole("dialog", { name: "Edit reminder" });
@@ -153,7 +156,7 @@ describe("reminder editor", () => {
   });
 
   it("defaults floating or fixed time from the chosen category", async () => {
-    const { user } = renderApp();
+    const { user } = await renderApp();
     const dialog = await openNewReminder(user);
 
     expect(within(dialog).getByRole("radio", { name: /^Floating/ })).toBeChecked();
@@ -168,7 +171,7 @@ describe("reminder editor", () => {
   });
 
   it("offers weekday chips for weekly repeats and previews the next three dates", async () => {
-    const { user } = renderApp();
+    const { user } = await renderApp();
     const dialog = await openNewReminder(user);
 
     await user.selectOptions(within(dialog).getByLabelText("Repeat"), "Weekly");
@@ -183,7 +186,7 @@ describe("reminder editor", () => {
 
 describe("reminders list", () => {
   it("completes a reminder from the list and shows it under Completed", async () => {
-    const { user } = renderApp((s) => s.items.push(seedItem("Water the plants")));
+    const { user } = await renderApp((s) => s.items.push(seedItem("Water the plants")));
     await goTo(user, "Reminders");
     await filterBy(user, "Today");
 
@@ -204,7 +207,7 @@ describe("reminders list", () => {
   });
 
   it("splits reminders into Overdue, Upcoming and Completed", async () => {
-    const { user } = renderApp((s) =>
+    const { user } = await renderApp((s) =>
       s.items.push(
         seedItem("Pay the electricity bill", { localDate: "2026-11-16" }),
         seedItem("Dentist appointment", { localDate: "2026-11-19" }),
@@ -232,7 +235,7 @@ describe("reminders list", () => {
   });
 
   it("filters by category chips built from the real categories", async () => {
-    const { user, api } = renderApp((s) =>
+    const { user, api } = await renderApp((s) =>
       s.items.push(
         seedItem("Transfer the rent", { categoryId: categoryId("Payments") }),
         seedItem("Gym"),
@@ -252,7 +255,7 @@ describe("reminders list", () => {
   });
 
   it("summarises recurrence and time zone handling on each row", async () => {
-    const { user } = renderApp((s) => {
+    const { user } = await renderApp((s) => {
       s.items.push(
         seedItem("Transfer the rent", {
           localDate: "2026-01-31",
@@ -278,7 +281,7 @@ describe("reminders list", () => {
   });
 
   it("counts what is due today or overdue in the sidebar", async () => {
-    renderApp((s) =>
+    await renderApp((s) =>
       s.items.push(
         seedItem("Today thing"),
         seedItem("Late thing", { localDate: "2026-11-10" }),
@@ -293,7 +296,7 @@ describe("reminders list", () => {
 
 describe("overview and agenda", () => {
   it("summarises today from real data and checks items off", async () => {
-    const { user } = renderApp((s) =>
+    const { user } = await renderApp((s) =>
       s.items.push(
         seedItem("Pick up the prescription", { localTime: "16:30" }),
         seedItem("Water the plants", { localTime: "08:30", completed: true }),
@@ -314,7 +317,7 @@ describe("overview and agenda", () => {
   });
 
   it("shows the selected day's items, including repeats, in the agenda", async () => {
-    const { user } = renderApp((s) =>
+    const { user } = await renderApp((s) =>
       s.items.push(
         seedItem("Gym", {
           localDate: "2026-11-02",
@@ -343,7 +346,7 @@ describe("overview and agenda", () => {
 
 describe("sync review", () => {
   it("shows both versions of a field and keeps the other device's", async () => {
-    const { user, api } = renderApp((s) => {
+    const { user, api } = await renderApp((s) => {
       const item = seedItem("Dentist appointment", { notes: "Bring the insurance card" });
       s.items.push(item);
       s.conflicts.push(itemTextConflict(1, item, "notes", "Bring the insurance card and X-rays"));
@@ -373,7 +376,7 @@ describe("sync review", () => {
   });
 
   it("keeps this device's date when chosen", async () => {
-    const { user, api } = renderApp((s) => {
+    const { user, api } = await renderApp((s) => {
       const item = seedItem("Pay the electricity bill", { localDate: "2026-11-18" });
       s.items.push(item);
       s.conflicts.push(
@@ -391,7 +394,7 @@ describe("sync review", () => {
   });
 
   it("resolves deleted-versus-edited with Keep it or Delete it", async () => {
-    const { user, api } = renderApp((s) => {
+    const { user, api } = await renderApp((s) => {
       const kept = seedItem("Follow up on the application");
       const gone = seedItem("Cancel the gym plan");
       s.items.push(kept, gone);
@@ -430,7 +433,7 @@ describe("settings", () => {
   }
 
   it("adds, renames, re-defaults and deletes categories", async () => {
-    const { user, api } = renderApp();
+    const { user, api } = await renderApp();
     expect(within(mainNav()).queryByRole("link", { name: /Categories/ })).not.toBeInTheDocument();
     await openCategories(user);
 
@@ -465,7 +468,7 @@ describe("settings", () => {
   });
 
   it("toggles device preferences with keyboard-operable switches", async () => {
-    const { user, preferences } = renderApp();
+    const { user, preferences } = await renderApp();
     await goTo(user, "Settings");
 
     const native = await screen.findByRole("switch", { name: "Native notifications" });
@@ -483,7 +486,7 @@ describe("settings", () => {
 
 describe("github", () => {
   it("shows a not-connected state without pretend data", async () => {
-    const { user } = renderApp();
+    const { user } = await renderApp();
     await goTo(user, "GitHub");
 
     expect(await screen.findByText("Not connected")).toBeInTheDocument();

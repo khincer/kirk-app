@@ -1,8 +1,10 @@
-//! Tauri commands over the local [`Store`].
+//! Tauri commands over the local [`Store`] and the live sync.
 //!
 //! Each command locks the managed store and delegates to [`service`], which
-//! holds the logic and is unit-tested without a Tauri runtime.
+//! holds the logic and is unit-tested without a Tauri runtime. Commands that
+//! change data notify the sync worker afterwards, with the lock released.
 
+pub mod account;
 pub mod dto;
 pub mod error;
 pub mod seed;
@@ -11,29 +13,43 @@ pub mod service;
 #[cfg(test)]
 mod tests;
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::Utc;
 use tauri::State;
 
 use crate::core::store::Store;
+use crate::sync::LiveSync;
 use dto::*;
 use error::{CommandError, CommandResult};
 
 pub use seed::seed_default_categories;
 
-/// Managed state: the single local store.
-pub struct AppState(Mutex<Store>);
+/// Managed state: the single local store and, when Supabase is configured,
+/// the live sync that shares it.
+pub struct AppState {
+    store: Arc<Mutex<Store>>,
+    sync: Option<Arc<LiveSync>>,
+}
 
 impl AppState {
-    pub fn new(store: Store) -> Self {
-        Self(Mutex::new(store))
+    pub fn new(store: Arc<Mutex<Store>>, sync: Option<Arc<LiveSync>>) -> Self {
+        Self { store, sync }
     }
 
     fn lock(&self) -> CommandResult<MutexGuard<'_, Store>> {
-        self.0
+        self.store
             .lock()
             .map_err(|_| CommandError::storage("the local store is unavailable"))
+    }
+
+    /// Runs a mutation, then schedules a sync (after the lock is released).
+    fn mutate<T>(&self, f: impl FnOnce(&mut Store) -> CommandResult<T>) -> CommandResult<T> {
+        let result = f(&mut *self.lock()?)?;
+        if let Some(sync) = &self.sync {
+            sync.local_edit();
+        }
+        Ok(result)
     }
 }
 
@@ -57,7 +73,7 @@ pub fn create_item(
     input: ItemInput,
     current_tz: String,
 ) -> CommandResult<ItemDto> {
-    service::create_item(&mut *state.lock()?, &input, &current_tz, Utc::now())
+    state.mutate(|store| service::create_item(store, &input, &current_tz, Utc::now()))
 }
 
 #[tauri::command]
@@ -67,7 +83,7 @@ pub fn update_item(
     input: ItemInput,
     current_tz: String,
 ) -> CommandResult<ItemDto> {
-    service::update_item(&mut *state.lock()?, &id, &input, &current_tz, Utc::now())
+    state.mutate(|store| service::update_item(store, &id, &input, &current_tz, Utc::now()))
 }
 
 #[tauri::command]
@@ -77,12 +93,12 @@ pub fn set_completed(
     completed: bool,
     current_tz: String,
 ) -> CommandResult<ItemDto> {
-    service::set_completed(&mut *state.lock()?, &id, completed, &current_tz, Utc::now())
+    state.mutate(|store| service::set_completed(store, &id, completed, &current_tz, Utc::now()))
 }
 
 #[tauri::command]
 pub fn delete_item(state: State<'_, AppState>, id: String) -> CommandResult<()> {
-    service::delete_item(&mut *state.lock()?, &id)
+    state.mutate(|store| service::delete_item(store, &id))
 }
 
 #[tauri::command]
@@ -103,7 +119,7 @@ pub fn create_category(
     state: State<'_, AppState>,
     input: CategoryInput,
 ) -> CommandResult<CategoryDto> {
-    service::create_category(&mut *state.lock()?, &input)
+    state.mutate(|store| service::create_category(store, &input))
 }
 
 #[tauri::command]
@@ -112,12 +128,12 @@ pub fn update_category(
     id: String,
     input: CategoryInput,
 ) -> CommandResult<CategoryDto> {
-    service::update_category(&mut *state.lock()?, &id, &input)
+    state.mutate(|store| service::update_category(store, &id, &input))
 }
 
 #[tauri::command]
 pub fn delete_category(state: State<'_, AppState>, id: String) -> CommandResult<()> {
-    service::delete_category(&mut *state.lock()?, &id)
+    state.mutate(|store| service::delete_category(store, &id))
 }
 
 #[tauri::command]
@@ -131,5 +147,5 @@ pub fn resolve_conflict(
     id: i64,
     keep: ConflictKeep,
 ) -> CommandResult<()> {
-    service::resolve_conflict(&mut *state.lock()?, id, keep)
+    state.mutate(|store| service::resolve_conflict(store, id, keep))
 }
