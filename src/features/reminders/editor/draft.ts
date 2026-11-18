@@ -58,6 +58,19 @@ export function newDraft(now: Date, zone: string): Draft {
   };
 }
 
+/** Moves a fresh draft to `date`, keeping its repeat presets in step. */
+export function withDate(draft: Draft, date: string): Draft {
+  const day = String(Number(date.slice(8, 10)));
+  return {
+    ...draft,
+    date,
+    weekdays: [weekdayOf(date)],
+    monthDay: day,
+    yearMonth: String(Number(date.slice(5, 7))),
+    yearDay: day,
+  };
+}
+
 export function draftFromItem(item: Item, currentZone: string): Draft {
   const base = newDraft(new Date(item.startsAt), item.timeZone);
   const r = item.recurrence;

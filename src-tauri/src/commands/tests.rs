@@ -471,6 +471,81 @@ fn list_conflicts_shows_both_values_for_display() {
     assert_eq!(c.local_value, "Local title");
     assert_eq!(c.remote_value, "Remote title");
     assert!(c.resolvable);
+    assert_eq!(c.kind, ConflictKindDto::Field);
+    assert_eq!(c.deleted_on, None);
+}
+
+/// A store with one synced item edited here and deleted on the other device.
+fn store_with_delete_vs_edit_conflict() -> (Store, ItemDto) {
+    let mut store = store();
+    let item = create(&mut store, &input("Base", "2026-11-18", "09:00"));
+    let ids: Vec<i64> = store
+        .outbox_batch(100)
+        .unwrap()
+        .iter()
+        .map(|e| e.id)
+        .collect();
+    store.ack_outbox(&ids).unwrap();
+    service::update_item(
+        &mut store,
+        &item.id,
+        &input("Edited here", "2026-11-18", "09:00"),
+        MADRID,
+        now(),
+    )
+    .unwrap();
+    store
+        .apply_remote(&[RemoteFieldValue {
+            record_type: RecordType::Item,
+            record_id: uuid::Uuid::parse_str(&item.id).unwrap(),
+            field: ItemField::Deleted.as_str().into(),
+            value: serde_json::to_value(ItemFieldValue::Deleted(true)).unwrap(),
+            rev: remote_rev(1),
+            server_seq: 1,
+        }])
+        .unwrap();
+    (store, item)
+}
+
+#[test]
+fn delete_vs_edit_conflicts_say_which_device_deleted() {
+    let (store, _) = store_with_delete_vs_edit_conflict();
+    let conflicts = service::list_conflicts(&store).unwrap();
+    assert_eq!(conflicts.len(), 1);
+    let c = &conflicts[0];
+    assert_eq!(c.kind, ConflictKindDto::DeleteVsEdit);
+    assert_eq!(c.deleted_on, Some(ConflictSideDto::Remote));
+    assert_eq!(c.remote_value, "Deleted");
+    assert!(c.resolvable);
+}
+
+#[test]
+fn resolving_delete_vs_edit_with_the_deleting_side_deletes_the_item() {
+    let (mut store, item) = store_with_delete_vs_edit_conflict();
+    let id = service::list_conflicts(&store).unwrap()[0].id;
+    service::resolve_conflict(&mut store, id, ConflictKeep::Remote).unwrap();
+    assert!(service::list_conflicts(&store).unwrap().is_empty());
+    let err = service::get_item(&store, &item.id, MADRID, now()).unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+}
+
+#[test]
+fn resolving_delete_vs_edit_with_the_editing_side_keeps_the_item() {
+    let (mut store, item) = store_with_delete_vs_edit_conflict();
+    let id = service::list_conflicts(&store).unwrap()[0].id;
+    service::resolve_conflict(&mut store, id, ConflictKeep::Local).unwrap();
+    assert!(service::list_conflicts(&store).unwrap().is_empty());
+    let loaded = service::get_item(&store, &item.id, MADRID, now()).unwrap();
+    assert_eq!(loaded.title, "Edited here");
+}
+
+#[test]
+fn conflict_dto_serializes_kind_and_deleted_side_in_camel_case() {
+    let (store, _) = store_with_delete_vs_edit_conflict();
+    let c = &service::list_conflicts(&store).unwrap()[0];
+    let value = serde_json::to_value(c).unwrap();
+    assert_eq!(value["kind"], json!("deleteVsEdit"));
+    assert_eq!(value["deletedOn"], json!("remote"));
 }
 
 #[test]

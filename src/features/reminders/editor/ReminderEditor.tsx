@@ -1,7 +1,10 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import type { EditorTarget } from "../../../app/editor";
 import { useEnv } from "../../../app/env";
 import type { Category } from "../../../shared/api/types";
 import { useAsync } from "../../../shared/hooks/useAsync";
+import { Icon } from "../../../shared/ui/Icon";
+import { useToast } from "../../../shared/ui/Toast";
 import { formatInstant, listZones, weekdayOf } from "../../../shared/time/zones";
 import {
   draftFromItem,
@@ -9,6 +12,7 @@ import {
   newDraft,
   previewInput,
   validateDraft,
+  withDate,
   type Draft,
   type DraftField,
   type RepeatPreset,
@@ -27,16 +31,16 @@ const FIELD_ORDER: DraftField[] = [
 ];
 
 interface Props {
-  /** Item to edit, or null to create one. */
-  itemId: string | null;
+  target: EditorTarget;
   onClose: () => void;
 }
 
-/** Modal editor for a reminder or event. */
-export function ReminderEditor({ itemId, onClose }: Props) {
+/** Modal editor for a reminder or event, on a native <dialog>. */
+export function ReminderEditor({ target, onClose }: Props) {
   const { api, zone, now, version } = useEnv();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
+  const itemId = target.itemId;
 
   const categories = useAsync(() => api.listCategories(), [api, version]);
   const item = useAsync(
@@ -49,36 +53,45 @@ export function ReminderEditor({ itemId, onClose }: Props) {
     if (dialog && !dialog.open) dialog.showModal();
   }, []);
 
+  const close = () => dialogRef.current?.close();
   const heading = !itemId
     ? "New reminder"
     : item.data?.kind === "event"
       ? "Edit event"
       : "Edit reminder";
 
+  const initial = (): Draft => {
+    if (item.data) return draftFromItem(item.data, zone());
+    const draft = newDraft(now(), zone());
+    return target.itemId === null && target.date ? withDate(draft, target.date) : draft;
+  };
+
   return (
-    <dialog
-      ref={dialogRef}
-      className="editor-dialog"
-      aria-labelledby={titleId}
-      onClose={onClose}
-    >
-      <h2 id={titleId}>{heading}</h2>
+    <dialog ref={dialogRef} className="modal" aria-labelledby={titleId} onClose={onClose}>
+      <div className="modal-head">
+        <h2 id={titleId}>{heading}</h2>
+        <button type="button" className="close" aria-label="Close" onClick={close}>
+          <Icon name="close" />
+        </button>
+      </div>
       {item.status === "error" ? (
-        <div className="state">
+        <div className="state" role="alert">
           <p>This reminder could not be opened: {item.error.message}</p>
-          <button type="button" className="button" onClick={() => dialogRef.current?.close()}>
+          <button type="button" className="secondary" onClick={close}>
             Close
           </button>
         </div>
       ) : item.status === "loading" ? (
-        <p className="state">Opening the reminder…</p>
+        <p className="state" role="status">
+          Opening the reminder…
+        </p>
       ) : (
         <EditorBody
           key={itemId ?? "new"}
-          initial={item.data ? draftFromItem(item.data, zone()) : newDraft(now(), zone())}
+          initial={initial()}
           itemId={itemId}
           categories={categories.data ?? []}
-          close={() => dialogRef.current?.close()}
+          close={close}
         />
       )}
     </dialog>
@@ -94,6 +107,7 @@ interface BodyProps {
 
 function EditorBody({ initial, itemId, categories, close }: BodyProps) {
   const { api, zone, changed } = useEnv();
+  const toast = useToast();
   const idPrefix = useId();
   const [draft, setDraft] = useState(initial);
   const [touched, setTouched] = useState<Set<DraftField>>(new Set());
@@ -165,6 +179,8 @@ function EditorBody({ initial, itemId, categories, close }: BodyProps) {
     setTouched((t) => (t.has(field) ? t : new Set(t).add(field)));
   }
 
+  const noun = draft.kind === "event" ? "Event" : "Reminder";
+
   async function submit() {
     setSubmitted(true);
     const first = FIELD_ORDER.find((f) => allErrors[f]);
@@ -179,6 +195,7 @@ function EditorBody({ initial, itemId, categories, close }: BodyProps) {
       if (itemId) await api.updateItem(itemId, input);
       else await api.createItem(input);
       changed();
+      toast(itemId ? "Changes saved" : `${noun} added to your list`);
       close();
     } catch (err) {
       setFormError(`Not saved: ${(err as Error).message}`);
@@ -192,6 +209,7 @@ function EditorBody({ initial, itemId, categories, close }: BodyProps) {
     try {
       await api.deleteItem(itemId);
       changed();
+      toast(`"${draft.title.trim() || initial.title}" deleted`);
       close();
     } catch (err) {
       setFormError(`Not deleted: ${(err as Error).message}`);
@@ -201,15 +219,15 @@ function EditorBody({ initial, itemId, categories, close }: BodyProps) {
   const deleteControls = itemId ? (
     confirmDelete ? (
       <span className="confirm-delete" role="group" aria-label="Confirm delete">
-        <button type="button" className="button danger" onClick={remove}>
+        <button type="button" className="danger" onClick={remove}>
           Delete for good
         </button>
-        <button type="button" className="button" onClick={() => setConfirmDelete(false)} autoFocus>
+        <button type="button" className="secondary" onClick={() => setConfirmDelete(false)} autoFocus>
           Keep it
         </button>
       </span>
     ) : (
-      <button type="button" className="button quiet-danger" onClick={() => setConfirmDelete(true)}>
+      <button type="button" className="quiet-danger" onClick={() => setConfirmDelete(true)}>
         Delete
       </button>
     )

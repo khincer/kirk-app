@@ -2,22 +2,26 @@ import { useState, type FormEvent } from "react";
 import { useEnv } from "../../app/env";
 import type { Category, TimeMode } from "../../shared/api/types";
 import { useAsync } from "../../shared/hooks/useAsync";
+import { Icon } from "../../shared/ui/Icon";
 import { StateMessage } from "../../shared/ui/StateMessage";
+import { useToast } from "../../shared/ui/Toast";
 import { CategoryRow } from "./CategoryRow";
 
-export function CategoriesPage() {
+export function CategoriesSection() {
   const { api, version, changed } = useEnv();
+  const toast = useToast();
   const categories = useAsync(() => api.listCategories(), [api, version]);
   const [name, setName] = useState("");
   const [mode, setMode] = useState<TimeMode>("floating");
   const [nameError, setNameError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  async function run(action: () => Promise<unknown>, failure: string): Promise<boolean> {
+  async function run(action: () => Promise<unknown>, failure: string, done: string): Promise<boolean> {
     setError(null);
     try {
       await action();
       changed();
+      toast(done);
       return true;
     } catch (err) {
       setError(`${failure}: ${(err as Error).message}`);
@@ -27,13 +31,20 @@ export function CategoriesPage() {
 
   async function add(event: FormEvent) {
     event.preventDefault();
-    if (!name.trim()) {
+    const trimmed = name.trim();
+    if (!trimmed) {
       setNameError("A category needs a name.");
       document.getElementById("new-category-name")?.focus();
       return;
     }
     setNameError(null);
-    if (await run(() => api.createCategory({ name, defaultTimeMode: mode }), "Not added")) {
+    if (
+      await run(
+        () => api.createCategory({ name: trimmed, defaultTimeMode: mode }),
+        "Not added",
+        `${trimmed} added`,
+      )
+    ) {
       setName("");
     }
   }
@@ -42,33 +53,36 @@ export function CategoriesPage() {
     run(
       () => api.updateCategory(c.id, { name: newName, defaultTimeMode: c.defaultTimeMode }),
       `${c.name} was not renamed`,
+      `Renamed to ${newName.trim()}`,
     );
   const changeMode = (c: Category, defaultTimeMode: TimeMode) =>
     void run(
       () => api.updateCategory(c.id, { name: c.name, defaultTimeMode }),
       `${c.name} was not updated`,
+      `${c.name} now defaults to ${defaultTimeMode} time`,
     );
   const remove = (c: Category) =>
-    void run(() => api.deleteCategory(c.id), `${c.name} was not deleted`);
+    void run(() => api.deleteCategory(c.id), `${c.name} was not deleted`, `${c.name} deleted`);
 
   return (
-    <>
-      <header className="page-header">
+    <section className="card" aria-labelledby="categories-heading">
+      <div className="card-head">
         <div>
-          <h1>Categories</h1>
-          <p className="page-sub">
-            A category's default time sets new reminders to floating or fixed. You can still
-            change it per reminder.
+          <h2 id="categories-heading">Categories</h2>
+          <p>
+            A category's default time sets new reminders to floating or fixed. You can still change
+            it per reminder.
           </p>
         </div>
-      </header>
+      </div>
 
-      <form className="card add-category" onSubmit={add} noValidate>
+      <form className="add-category" onSubmit={add} noValidate>
         <div className="field">
           <label htmlFor="new-category-name">New category</label>
           <input
             id="new-category-name"
             value={name}
+            placeholder="e.g. Car"
             onChange={(e) => setName(e.target.value)}
             autoComplete="off"
             aria-invalid={nameError ? true : undefined}
@@ -94,36 +108,35 @@ export function CategoriesPage() {
             <option value="fixed">Fixed</option>
           </select>
         </div>
-        <button type="submit" className="button primary">
+        <button type="submit" className="primary">
+          <Icon name="plus" />
           Add category
         </button>
       </form>
 
       {error && <StateMessage kind="error">{error}</StateMessage>}
 
-      <section className="card">
-        {categories.status === "error" ? (
-          <StateMessage kind="error">
-            Categories could not be loaded: {categories.error.message}
-          </StateMessage>
-        ) : !categories.data ? (
-          <StateMessage kind="loading">Loading categories…</StateMessage>
-        ) : categories.data.length === 0 ? (
-          <StateMessage kind="empty">No categories yet. Add the first one above.</StateMessage>
-        ) : (
-          <ul className="category-list" aria-label="Categories">
-            {categories.data.map((c) => (
-              <CategoryRow
-                key={`${c.id}-${c.name}`}
-                category={c}
-                onRename={rename}
-                onModeChange={changeMode}
-                onDelete={remove}
-              />
-            ))}
-          </ul>
-        )}
-      </section>
-    </>
+      {categories.status === "error" ? (
+        <StateMessage kind="error">
+          Categories could not be loaded: {categories.error.message}
+        </StateMessage>
+      ) : !categories.data ? (
+        <StateMessage kind="loading">Loading categories…</StateMessage>
+      ) : categories.data.length === 0 ? (
+        <StateMessage kind="empty">No categories yet. Add the first one above.</StateMessage>
+      ) : (
+        <ul className="category-list" aria-label="Categories">
+          {categories.data.map((c) => (
+            <CategoryRow
+              key={`${c.id}-${c.name}`}
+              category={c}
+              onRename={rename}
+              onModeChange={changeMode}
+              onDelete={remove}
+            />
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }

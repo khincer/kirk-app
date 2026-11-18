@@ -1,5 +1,6 @@
 import { useId, useState, type FormEvent } from "react";
 import type { Category, TimeMode } from "../../shared/api/types";
+import { CategoryPill } from "../../shared/ui/badges";
 
 interface Props {
   category: Category;
@@ -42,12 +43,12 @@ export function CategoryRow({ category, onRename, onModeChange, onDelete }: Prop
             aria-describedby={error ? `${baseId}-error` : undefined}
             autoFocus
           />
-          <button type="submit" className="button primary">
+          <button type="submit" className="primary">
             Save
           </button>
           <button
             type="button"
-            className="button"
+            className="secondary"
             onClick={() => {
               setEditing(false);
               setName(category.name);
@@ -66,7 +67,9 @@ export function CategoryRow({ category, onRename, onModeChange, onDelete }: Prop
           )}
         </form>
       ) : (
-        <span className="category-name">{category.name}</span>
+        <span className="category-name">
+          <CategoryPill category={category} />
+        </span>
       )}
 
       <div className="field inline">
@@ -75,6 +78,7 @@ export function CategoryRow({ category, onRename, onModeChange, onDelete }: Prop
           id={`${baseId}-mode`}
           value={category.defaultTimeMode}
           onChange={(e) => onModeChange(category, e.target.value as TimeMode)}
+          aria-label={`Default time for ${category.name}`}
         >
           <option value="floating">Floating</option>
           <option value="fixed">Fixed</option>
@@ -84,10 +88,10 @@ export function CategoryRow({ category, onRename, onModeChange, onDelete }: Prop
       {confirming ? (
         <div className="category-confirm" role="group" aria-label={`Delete ${category.name}?`}>
           <p>Reminders in {category.name} keep their dates and lose the category.</p>
-          <button type="button" className="button danger" onClick={() => onDelete(category)}>
+          <button type="button" className="danger" onClick={() => onDelete(category)}>
             Delete {category.name}
           </button>
-          <button type="button" className="button" onClick={() => setConfirming(false)} autoFocus>
+          <button type="button" className="secondary" onClick={() => setConfirming(false)} autoFocus>
             Keep it
           </button>
         </div>
@@ -96,7 +100,7 @@ export function CategoryRow({ category, onRename, onModeChange, onDelete }: Prop
           <div className="category-actions">
             <button
               type="button"
-              className="button"
+              className="secondary"
               onClick={() => setEditing(true)}
               aria-label={`Rename ${category.name}`}
             >
@@ -104,7 +108,7 @@ export function CategoryRow({ category, onRename, onModeChange, onDelete }: Prop
             </button>
             <button
               type="button"
-              className="button quiet-danger"
+              className="quiet-danger"
               onClick={() => setConfirming(true)}
               aria-label={`Delete ${category.name}`}
             >

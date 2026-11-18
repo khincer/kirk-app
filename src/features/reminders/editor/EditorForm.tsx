@@ -1,5 +1,6 @@
 import { useId, type FormEvent, type ReactNode } from "react";
 import type { Category, Weekday } from "../../../shared/api/types";
+import { Icon } from "../../../shared/ui/Icon";
 import { MONTHS, WEEKDAYS } from "../../../shared/time/recurrence";
 import type { Draft, DraftErrors, DraftField, RepeatPreset } from "./draft";
 
@@ -93,12 +94,13 @@ export function EditorForm({
 
   return (
     <form className="editor" noValidate onSubmit={submit}>
-      <div className="editor-body">
-        <div className="field">
+      <div className="form-grid">
+        <div className="field wide">
           <label htmlFor={id("title")}>Title</label>
           <input
             id={id("title")}
             value={draft.title}
+            placeholder="e.g. Pay the electricity bill"
             onChange={(e) => onChange({ title: e.target.value })}
             onBlur={() => onBlurField("title")}
             autoComplete="off"
@@ -109,20 +111,22 @@ export function EditorForm({
           <FieldError id={`${id("title")}-error`} message={errors.title} />
         </div>
 
-        <fieldset className="field segmented">
+        <fieldset className="field">
           <legend>Type</legend>
-          {(["reminder", "event"] as const).map((kind) => (
-            <label key={kind} className="segment">
-              <input
-                type="radio"
-                name={kindName}
-                value={kind}
-                checked={draft.kind === kind}
-                onChange={() => onChange({ kind })}
-              />
-              <span>{kind === "reminder" ? "Reminder" : "Event"}</span>
-            </label>
-          ))}
+          <div className="segmented">
+            {(["reminder", "event"] as const).map((kind) => (
+              <label key={kind} className="segment">
+                <input
+                  type="radio"
+                  name={kindName}
+                  value={kind}
+                  checked={draft.kind === kind}
+                  onChange={() => onChange({ kind })}
+                />
+                <span>{kind === "reminder" ? "Reminder" : "Event"}</span>
+              </label>
+            ))}
+          </div>
         </fieldset>
 
         <div className="field">
@@ -141,36 +145,34 @@ export function EditorForm({
           </select>
         </div>
 
-        <div className="field-row">
-          <div className="field">
-            <label htmlFor={id("date")}>Date</label>
-            <input
-              id={id("date")}
-              type="date"
-              value={draft.date}
-              onChange={(e) => onChange({ date: e.target.value })}
-              onBlur={() => onBlurField("date")}
-              required
-              {...errorProps(id("date"), errors.date)}
-            />
-            <FieldError id={`${id("date")}-error`} message={errors.date} />
-          </div>
-          <div className="field">
-            <label htmlFor={id("time")}>Time</label>
-            <input
-              id={id("time")}
-              type="time"
-              value={draft.time}
-              onChange={(e) => onChange({ time: e.target.value })}
-              onBlur={() => onBlurField("time")}
-              required
-              {...errorProps(id("time"), errors.time)}
-            />
-            <FieldError id={`${id("time")}-error`} message={errors.time} />
-          </div>
+        <div className="field">
+          <label htmlFor={id("date")}>Date</label>
+          <input
+            id={id("date")}
+            type="date"
+            value={draft.date}
+            onChange={(e) => onChange({ date: e.target.value })}
+            onBlur={() => onBlurField("date")}
+            required
+            {...errorProps(id("date"), errors.date)}
+          />
+          <FieldError id={`${id("date")}-error`} message={errors.date} />
+        </div>
+        <div className="field">
+          <label htmlFor={id("time")}>Time</label>
+          <input
+            id={id("time")}
+            type="time"
+            value={draft.time}
+            onChange={(e) => onChange({ time: e.target.value })}
+            onBlur={() => onBlurField("time")}
+            required
+            {...errorProps(id("time"), errors.time)}
+          />
+          <FieldError id={`${id("time")}-error`} message={errors.time} />
         </div>
 
-        <fieldset className="field">
+        <fieldset className="field wide">
           <legend>When you travel</legend>
           <div className="choice-list">
             <label className="choice">
@@ -206,7 +208,7 @@ export function EditorForm({
         </fieldset>
 
         {draft.timeMode === "fixed" && (
-          <div className="field">
+          <div className="field wide">
             <label htmlFor={id("zone")}>Time zone</label>
             <input
               id={id("zone")}
@@ -246,9 +248,27 @@ export function EditorForm({
           </select>
         </div>
 
+        {draft.repeat !== "none" ? (
+          <div className="field">
+            <label htmlFor={id("until")}>Ends on (optional)</label>
+            <input
+              id={id("until")}
+              type="date"
+              value={draft.until}
+              min={draft.date || undefined}
+              onChange={(e) => onChange({ until: e.target.value })}
+              onBlur={() => onBlurField("until")}
+              {...errorProps(id("until"), errors.until)}
+            />
+            <FieldError id={`${id("until")}-error`} message={errors.until} />
+          </div>
+        ) : (
+          <div aria-hidden="true" />
+        )}
+
         {draft.repeat === "weekly" && (
           <fieldset
-            className="field"
+            className="field wide"
             id={id("weekdays")}
             tabIndex={-1}
             {...errorProps(id("weekdays"), errors.weekdays)}
@@ -276,7 +296,7 @@ export function EditorForm({
         )}
 
         {draft.repeat === "monthly" && (
-          <div className="field">
+          <div className="field wide">
             <label htmlFor={id("monthDay")}>Day of the month</label>
             <input
               id={id("monthDay")}
@@ -295,7 +315,7 @@ export function EditorForm({
         )}
 
         {draft.repeat === "yearly" && (
-          <div className="field-row">
+          <>
             <div className="field">
               <label htmlFor={`${idPrefix}-yearMonth`}>Month</label>
               <select
@@ -323,30 +343,17 @@ export function EditorForm({
               />
               <FieldError id={`${id("yearDay")}-error`} message={errors.yearDay} />
             </div>
-          </div>
+          </>
         )}
 
-        {draft.repeat !== "none" && (
-          <div className="field">
-            <label htmlFor={id("until")}>Ends on (optional)</label>
-            <input
-              id={id("until")}
-              type="date"
-              value={draft.until}
-              min={draft.date || undefined}
-              onChange={(e) => onChange({ until: e.target.value })}
-              onBlur={() => onBlurField("until")}
-              {...errorProps(id("until"), errors.until)}
-            />
-            <FieldError id={`${id("until")}-error`} message={errors.until} />
-          </div>
-        )}
-
-        <div className="field">
-          <label htmlFor={`${idPrefix}-notes`}>Notes</label>
+        <div className="field wide">
+          <label htmlFor={`${idPrefix}-notes`}>
+            Note or email link <span className="optional">(optional)</span>
+          </label>
           <textarea
             id={`${idPrefix}-notes`}
             rows={3}
+            placeholder="Add a note or paste a link to an email"
             value={draft.notes}
             onChange={(e) => onChange({ notes: e.target.value })}
           />
@@ -361,13 +368,14 @@ export function EditorForm({
         </p>
       )}
 
-      <div className="editor-actions">
+      <div className="modal-actions">
         {deleteControls}
         <span className="spacer" />
-        <button type="button" className="button" onClick={onCancel}>
+        <button type="button" className="secondary" onClick={onCancel}>
           Cancel
         </button>
-        <button type="submit" className="button primary" disabled={saving}>
+        <button type="submit" className="primary" disabled={saving}>
+          <Icon name="check" />
           {isNew ? `Save ${noun}` : "Save changes"}
         </button>
       </div>
@@ -382,7 +390,7 @@ function toggle(days: Weekday[], day: Weekday, on: boolean): Weekday[] {
 function Preview({ preview }: { preview: PreviewState }) {
   const headingId = useId();
   return (
-    <section className="preview" aria-labelledby={headingId}>
+    <section className="preview wide" aria-labelledby={headingId}>
       <h3 id={headingId}>Next dates</h3>
       {preview.status === "incomplete" && (
         <p className="hint">Fix the date and repeat settings above to see the next dates.</p>

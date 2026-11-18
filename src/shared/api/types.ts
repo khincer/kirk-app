@@ -74,9 +74,17 @@ export interface Conflict {
   localValue: string;
   remoteValue: string;
   resolvable: boolean;
+  /** `field`: same field changed on both devices; `deleteVsEdit`: one deleted, the other edited. */
+  kind: ConflictKind;
+  /** For delete-vs-edit conflicts, the device that deleted the record. */
+  deletedOn: ConflictSide | null;
 }
 
-export type ConflictKeep = "local" | "remote";
+export type ConflictKind = "field" | "deleteVsEdit";
+export type ConflictSide = "local" | "remote";
+
+/** Which device's version to keep when resolving. */
+export type ConflictKeep = ConflictSide;
 
 export type OccurrencesQuery =
   | { itemId: string; count: number }

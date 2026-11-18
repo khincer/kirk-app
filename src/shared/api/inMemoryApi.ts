@@ -8,6 +8,7 @@ import {
   type CategoryInput,
   type Conflict,
   type ConflictKeep,
+  type ConflictSide,
   type Item,
   type ItemFilter,
   type ItemInput,
@@ -16,7 +17,14 @@ import {
   type OrganizerApi,
   type Recurrence,
 } from "./types";
-import { addDays, isValidZone, nextOccurrence, utcToWallClock, wallClockToUtc } from "../time/zones";
+import {
+  addDays,
+  formatInstant,
+  isValidZone,
+  nextOccurrence,
+  utcToWallClock,
+  wallClockToUtc,
+} from "../time/zones";
 
 type StoredItem = Omit<Item, "startsAt" | "dueAt"> & { deleted: boolean };
 
@@ -300,9 +308,66 @@ export function itemTextConflict(
       localValue: local || "No notes",
       remoteValue,
       resolvable: true,
+      kind: "field",
+      deletedOn: null,
     },
     apply: (keep) => {
       if (keep === "remote") item[field] = remoteValue;
+    },
+  };
+}
+
+/** Builds a conflict on an item's first date: this device and the other device disagree. */
+export function itemDateConflict(
+  id: number,
+  item: StoredItem,
+  remote: { localDate: string; localTime: string },
+  zone: string,
+): StoredConflict {
+  const describe = (date: string, time: string) =>
+    formatInstant(wallClockToUtc(date, time, item.timeZone), zone);
+  return {
+    conflict: {
+      id,
+      recordType: "item",
+      recordId: item.id,
+      recordTitle: item.title,
+      fieldLabel: "Date and time",
+      localValue: describe(item.localDate, item.localTime),
+      remoteValue: describe(remote.localDate, remote.localTime),
+      resolvable: true,
+      kind: "field",
+      deletedOn: null,
+    },
+    apply: (keep) => {
+      if (keep === "remote") Object.assign(item, remote);
+    },
+  };
+}
+
+/** Builds a delete-vs-edit conflict: `deletedOn` deleted the item, the other side edited it. */
+export function itemDeleteConflict(
+  id: number,
+  item: StoredItem,
+  deletedOn: ConflictSide,
+  editedFields: string[],
+): StoredConflict {
+  const edited = `Edited: ${editedFields.join(", ")}`;
+  return {
+    conflict: {
+      id,
+      recordType: "item",
+      recordId: item.id,
+      recordTitle: item.title,
+      fieldLabel: "Deletion",
+      localValue: deletedOn === "local" ? "Deleted" : edited,
+      remoteValue: deletedOn === "remote" ? "Deleted" : edited,
+      resolvable: true,
+      kind: "deleteVsEdit",
+      deletedOn,
+    },
+    apply: (keep) => {
+      if (keep === deletedOn) item.deleted = true;
     },
   };
 }
@@ -342,23 +407,29 @@ export function demoSeed({ today, zone, newId: id }: SeedContext): InMemoryState
     deleted: false,
     ...extra,
   });
-  const dentist = item("Dentist check-up", 1, "09:30", {
+  const dentist = item("Dentist appointment", 1, "10:30", {
     kind: "event",
     categoryId: cat("Medical"),
     timeMode: "fixed",
     notes: "Bring the insurance card",
   });
+  const electricity = item("Pay the electricity bill", 0, "09:00", {
+    categoryId: cat("Payments"),
+  });
+  const followUp = item("Follow up on the backend role application", 3, "10:00", {
+    categoryId: cat("Job applications"),
+    timeMode: "fixed",
+  });
   const items: StoredItem[] = [
-    item("Pay the electricity bill", -1, "18:00", { categoryId: cat("Payments") }),
-    item("Reply to the landlord about the lease", 0, "23:30", {
+    electricity,
+    item("Reply to the landlord about the lease", -1, "18:00", {
       categoryId: cat("Email follow-ups"),
     }),
+    item("Pick up the prescription", 0, "16:30", { categoryId: cat("Medical") }),
     item("Take vitamin D", -30, "21:00", { recurrence: { frequency: "daily" } }),
+    item("Water the plants", 0, "08:30", { completed: true }),
     dentist,
-    item("Follow up on the backend role application", 3, "10:00", {
-      categoryId: cat("Job applications"),
-      timeMode: "fixed",
-    }),
+    followUp,
     item("Transfer the rent", -60, "08:00", {
       categoryId: cat("Payments"),
       recurrence: { frequency: "monthly", day: 31 },
@@ -376,6 +447,10 @@ export function demoSeed({ today, zone, newId: id }: SeedContext): InMemoryState
   return {
     categories,
     items,
-    conflicts: [itemTextConflict(1, dentist, "notes", "Bring the insurance card and the X-rays")],
+    conflicts: [
+      itemTextConflict(1, dentist, "notes", "Bring the insurance card and the X-rays"),
+      itemDateConflict(2, electricity, { localDate: addDays(today, 2), localTime: "09:00" }, zone),
+      itemDeleteConflict(3, followUp, "remote", ["Notes"]),
+    ],
   };
 }

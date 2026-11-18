@@ -214,6 +214,10 @@ pub fn list_conflicts(store: &Store) -> CommandResult<Vec<ConflictDto>> {
             };
             let (field_label, local_value, remote_value) =
                 describe_conflict(store, &stored.conflict, zone)?;
+            let deleted_on = deleted_side(&stored.conflict).map(|side| match side {
+                Side::Local => ConflictSideDto::Local,
+                Side::Remote => ConflictSideDto::Remote,
+            });
             Ok(ConflictDto {
                 id: stored.id,
                 record_type,
@@ -223,6 +227,12 @@ pub fn list_conflicts(store: &Store) -> CommandResult<Vec<ConflictDto>> {
                 local_value,
                 remote_value,
                 resolvable: stored.field.is_some(),
+                kind: if deleted_on.is_some() {
+                    ConflictKindDto::DeleteVsEdit
+                } else {
+                    ConflictKindDto::Field
+                },
+                deleted_on,
             })
         })
         .collect()
@@ -271,6 +281,15 @@ fn describe_conflict(
             delete_vs_edit(*deleted_side, &edited)
         }
     })
+}
+
+/// The side that deleted the record, for delete-vs-edit conflicts only.
+fn deleted_side(conflict: &Conflict) -> Option<Side> {
+    match conflict {
+        Conflict::DeleteVsEdit { deleted_side, .. }
+        | Conflict::CategoryDeleteVsEdit { deleted_side, .. } => Some(*deleted_side),
+        Conflict::Field(_) | Conflict::CategoryField(_) => None,
+    }
 }
 
 fn delete_vs_edit(deleted_side: Side, edited: &[&str]) -> (String, String, String) {

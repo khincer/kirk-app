@@ -3,15 +3,18 @@ import { useOpenEditor } from "../../app/editor";
 import { remindersHref } from "../../app/routes";
 import type { ItemFilter } from "../../shared/api/types";
 import { useAsync } from "../../shared/hooks/useAsync";
+import { categoryTone } from "../../shared/ui/categoryTone";
+import { Icon } from "../../shared/ui/Icon";
+import { PageHeading } from "../../shared/ui/PageHeading";
 import { StateMessage } from "../../shared/ui/StateMessage";
-import { ReminderList } from "./ReminderList";
+import { ReminderRow } from "./ReminderRow";
 import { useReminderActions } from "./useReminderActions";
 
 const FILTERS: { value: ItemFilter; label: string; empty: string }[] = [
+  { value: "all", label: "All", empty: "No reminders yet. Add the first one with New reminder." },
   { value: "today", label: "Today", empty: "Nothing else is due today." },
   { value: "upcoming", label: "Upcoming", empty: "Nothing is due in the next 7 days." },
-  { value: "overdue", label: "Overdue", empty: "Nothing is overdue." },
-  { value: "all", label: "All", empty: "No reminders yet. Add one with New reminder." },
+  { value: "overdue", label: "Overdue", empty: "Nothing is overdue. Nice." },
   { value: "completed", label: "Completed", empty: "Nothing completed yet." },
 ];
 
@@ -31,50 +34,69 @@ export function RemindersPage({
   );
   const categories = useAsync(() => api.listCategories(), [api, version]);
   const current = FILTERS.find((f) => f.value === filter)!;
+  const category = categories.data?.find((c) => c.id === categoryId);
+  const listLabel = category ? `${current.label}, ${category.name}` : current.label;
 
   return (
     <>
-      <header className="page-header">
-        <h1>Reminders</h1>
-        <button type="button" className="button primary" onClick={() => openEditor(null)}>
-          New reminder
-        </button>
-      </header>
+      <PageHeading
+        eyebrow="Stay on top of things"
+        title="Reminders"
+        lead="Small nudges for the things that matter."
+        action={
+          <button type="button" className="primary" onClick={() => openEditor({ itemId: null })}>
+            <Icon name="plus" />
+            New reminder
+          </button>
+        }
+      />
 
-      <div className="list-controls">
-        <nav aria-label="Filter reminders" className="filters">
-          {FILTERS.map((f) => (
-            <a
-              key={f.value}
-              href={remindersHref(f.value, categoryId)}
-              aria-current={f.value === filter ? "page" : undefined}
-            >
-              {f.label}
-            </a>
-          ))}
-        </nav>
-        <div className="field inline">
-          <label htmlFor="category-filter">Category</label>
-          <select
-            id="category-filter"
-            value={categoryId ?? ""}
-            onChange={(e) => {
-              window.location.hash = remindersHref(filter, e.target.value || null);
-            }}
+      <nav aria-label="Filter by status" className="filters">
+        {FILTERS.map((f) => (
+          <a
+            key={f.value}
+            className="filter"
+            href={remindersHref(f.value, categoryId)}
+            aria-current={f.value === filter ? "page" : undefined}
           >
-            <option value="">All categories</option>
-            {(categories.data ?? []).map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
+            {f.label}
+          </a>
+        ))}
+      </nav>
+      <nav aria-label="Filter by category" className="filters">
+        <a
+          className="filter"
+          href={remindersHref(filter)}
+          aria-current={!categoryId ? "page" : undefined}
+        >
+          All categories
+        </a>
+        {(categories.data ?? []).map((c) => (
+          <a
+            key={c.id}
+            className="filter"
+            href={remindersHref(filter, c.id)}
+            aria-current={c.id === categoryId ? "page" : undefined}
+          >
+            <span className={`dot tone-${categoryTone(c.id)}`} aria-hidden="true" />
+            {c.name}
+          </a>
+        ))}
+      </nav>
 
       {actionError && <StateMessage kind="error">{actionError}</StateMessage>}
 
-      <section className="card list-card">
+      <section className="card" aria-labelledby="reminders-heading">
+        <div className="card-head">
+          <div>
+            <h2 id="reminders-heading">{listLabel}</h2>
+            <p>
+              {items.data
+                ? `${items.data.length} ${items.data.length === 1 ? "reminder" : "reminders"}`
+                : "Loading"}
+            </p>
+          </div>
+        </div>
         {items.status === "error" ? (
           <StateMessage kind="error">
             Reminders could not be loaded: {items.error.message}
@@ -83,18 +105,22 @@ export function RemindersPage({
           <StateMessage kind="loading">Loading reminders…</StateMessage>
         ) : items.data.length === 0 ? (
           <StateMessage kind="empty">
-            {categoryId ? "Nothing in this category for this view." : current.empty}
+            {category ? `Nothing in ${category.name} for this view.` : current.empty}
           </StateMessage>
         ) : (
-          <ReminderList
-            label={current.label}
-            items={items.data}
-            categories={categories.data ?? []}
-            zone={zone()}
-            now={now()}
-            onToggle={toggle}
-            onOpen={(item) => openEditor(item.id)}
-          />
+          <ul className="reminder-list" aria-label={listLabel}>
+            {items.data.map((item) => (
+              <ReminderRow
+                key={item.id}
+                item={item}
+                category={categories.data?.find((c) => c.id === item.categoryId) ?? null}
+                zone={zone()}
+                now={now()}
+                onToggle={toggle}
+                onOpen={(i) => openEditor({ itemId: i.id })}
+              />
+            ))}
+          </ul>
         )}
       </section>
     </>

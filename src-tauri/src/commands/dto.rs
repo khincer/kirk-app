@@ -157,6 +157,27 @@ pub struct ConflictDto {
     pub remote_value: String,
     /// `false` for legacy conflicts that carry no field to resolve.
     pub resolvable: bool,
+    pub kind: ConflictKindDto,
+    /// For delete-vs-edit conflicts: the device that deleted the record.
+    pub deleted_on: Option<ConflictSideDto>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConflictKindDto {
+    /// The same field holds a different value on each device.
+    Field,
+    /// One device deleted the record while the other edited it.
+    DeleteVsEdit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConflictSideDto {
+    /// This device.
+    Local,
+    /// The other device.
+    Remote,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
