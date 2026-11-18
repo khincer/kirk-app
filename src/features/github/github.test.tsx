@@ -10,7 +10,6 @@ import {
   SAMPLE_GITHUB_LOGIN,
   type InMemoryOptions,
 } from "../../shared/api/inMemoryApi";
-import { memoryPreferenceStore } from "../../shared/preferences/preferences";
 
 const ZONE = "Europe/Madrid";
 /** Tuesday 17 Nov 2026, 10:00 in Madrid. */
@@ -33,7 +32,7 @@ async function setup(options: InMemoryOptions = {}) {
     ...options,
     github: { authorizeAfterMs: null, ...options.github },
   });
-  render(<App env={{ api, zone: () => ZONE, now: () => NOW, preferences: memoryPreferenceStore() }} />);
+  render(<App env={{ api, zone: () => ZONE, now: () => NOW }} />);
   await screen.findByRole("navigation", { name: "Main" });
   return { api, opened, network, user: userEvent.setup() };
 }

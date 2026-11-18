@@ -21,6 +21,8 @@ use crate::core::store::{ConflictChoice, RecordType, Store};
 
 /// Upper bound for occurrence previews.
 const MAX_PREVIEW: usize = 20;
+/// Upper bound for occurrences of one item in a range query.
+const MAX_IN_RANGE: usize = 500;
 /// Length of the "upcoming" window after today, in days.
 const UPCOMING_DAYS: u64 = 7;
 
@@ -154,6 +156,42 @@ pub fn next_occurrences(
         after = next;
     }
     Ok(out)
+}
+
+/// Every occurrence of every live item with `from <= at < to`, earliest
+/// first (ties by title). Completed items are included: the views show them
+/// as done.
+pub fn occurrences_in_range(
+    store: &Store,
+    query: &OccurrenceRangeQuery,
+    now: DateTime<Utc>,
+) -> CommandResult<Vec<OccurrenceDto>> {
+    let tz = parse_tz(&query.current_tz)?;
+    let from = parse_instant(&query.from)?;
+    let to = parse_instant(&query.to)?;
+    let mut rows: Vec<(DateTime<Utc>, OccurrenceDto)> = Vec::new();
+    for item in store.list_items()? {
+        let dto = item_dto(&item, due_at(&item, now, tz));
+        // `next_occurrence` is strictly "after", so start just before `from`.
+        let mut after = from - TimeDelta::nanoseconds(1);
+        for _ in 0..MAX_IN_RANGE {
+            match next_occurrence(&item, after, tz) {
+                Some(at) if at < to => {
+                    rows.push((
+                        at,
+                        OccurrenceDto {
+                            item: dto.clone(),
+                            at: iso(at),
+                        },
+                    ));
+                    after = at;
+                }
+                _ => break,
+            }
+        }
+    }
+    rows.sort_by(|(a, x), (b, y)| (a, &x.item.title).cmp(&(b, &y.item.title)));
+    Ok(rows.into_iter().map(|(_, o)| o).collect())
 }
 
 // ----- categories -----
@@ -619,6 +657,12 @@ fn parse_id(id: &str) -> CommandResult<Uuid> {
 fn parse_date(date: &str) -> CommandResult<NaiveDate> {
     NaiveDate::parse_from_str(date, "%Y-%m-%d")
         .map_err(|_| CommandError::invalid_input(format!("invalid date: {date}")))
+}
+
+fn parse_instant(iso: &str) -> CommandResult<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(iso)
+        .map(|t| t.with_timezone(&Utc))
+        .map_err(|_| CommandError::invalid_input(format!("invalid instant: {iso}")))
 }
 
 fn iso(at: DateTime<Utc>) -> String {

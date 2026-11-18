@@ -1,36 +1,14 @@
-// Calendar helpers for the agenda and list views, built on the zone helpers
-// that mirror the Rust occurrence math.
+// Calendar helpers for the agenda and list views (display only; occurrences
+// come from the core through `OrganizerApi.occurrencesInRange`).
 
-import { addDays, nextOccurrence, utcToWallClock, weekdayOf, type Schedulable } from "./zones";
+import { addDays, utcToWallClock, weekdayOf } from "./zones";
 
 const WEEK_INDEX = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
-/** Guards against runaway loops on dense recurrences. */
-const MAX_IN_RANGE = 500;
 
 /** The seven dates (Sunday first) of the week that contains `date`. */
 export function weekDates(date: string): string[] {
   const start = addDays(date, -WEEK_INDEX.indexOf(weekdayOf(date)));
   return Array.from({ length: 7 }, (_, i) => addDays(start, i));
-}
-
-/** Occurrences (RFC 3339 UTC) with `from <= at < to`, past ones included. */
-export function occurrencesBetween(
-  item: Schedulable,
-  from: string,
-  to: string,
-  currentTz: string,
-): string[] {
-  const toMs = Date.parse(to);
-  const out: string[] = [];
-  // nextOccurrence is strictly "after", so start one second early.
-  let after = new Date(Date.parse(from) - 1000).toISOString();
-  while (out.length < MAX_IN_RANGE) {
-    const next = nextOccurrence(item, after, currentTz);
-    if (!next || Date.parse(next) >= toMs) break;
-    out.push(next);
-    after = next;
-  }
-  return out;
 }
 
 /** Days between two `YYYY-MM-DD` dates. */

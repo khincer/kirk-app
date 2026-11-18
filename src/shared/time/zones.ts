@@ -1,9 +1,9 @@
-// Time zone helpers built on Intl. The real occurrence math lives in Rust;
-// `nextOccurrence` mirrors it so the in-memory adapter behaves the same in a
-// plain browser and in tests. Temporal would be the natural tool, but Node 24
-// (the test runtime) does not ship it yet.
+// Time zone and calendar-date helpers for display and editing, built on Intl.
+// Occurrences come from the core (src-tauri/src/core/recurrence.rs); only the
+// in-memory adapter simulates them (../api/inMemoryOccurrences.ts). Temporal
+// would be the natural tool, but Node 24 (the test runtime) does not ship it yet.
 
-import type { Recurrence, TimeMode, Weekday } from "../api/types";
+import type { Weekday } from "../api/types";
 
 export function currentZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -153,69 +153,3 @@ export function weekdayOf(date: string): Weekday {
   return WEEKDAY_BY_INDEX[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
 }
 
-/** `day` in the given month, clamped to the month's last day. */
-function clamped(y: number, m: number, day: number): string {
-  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
-  return formatDate({ y, m, d: Math.min(day, last) });
-}
-
-function candidateOnOrAfter(recurrence: Recurrence, from: string): string {
-  const { y, m } = parseDate(from);
-  switch (recurrence.frequency) {
-    case "daily":
-      return from;
-    case "weekly": {
-      for (let i = 0; i < 7; i++) {
-        const date = addDays(from, i);
-        if (recurrence.weekdays.includes(weekdayOf(date))) return date;
-      }
-      return addDays(from, 7);
-    }
-    case "monthly": {
-      const here = clamped(y, m, recurrence.day);
-      if (here >= from) return here;
-      return m === 12 ? clamped(y + 1, 1, recurrence.day) : clamped(y, m + 1, recurrence.day);
-    }
-    case "yearly": {
-      const here = clamped(y, recurrence.month, recurrence.day);
-      return here >= from ? here : clamped(y + 1, recurrence.month, recurrence.day);
-    }
-  }
-}
-
-export interface Schedulable {
-  localDate: string;
-  localTime: string;
-  timeZone: string;
-  timeMode: TimeMode;
-  recurrence?: Recurrence | null;
-}
-
-const MAX_CANDIDATES = 100_000;
-
-/**
- * First occurrence strictly after `after`, or null. Fixed items resolve their
- * wall-clock time in their own zone, floating items in `currentTz`.
- */
-export function nextOccurrence(item: Schedulable, after: string, currentTz: string): string | null {
-  const zone = item.timeMode === "fixed" ? item.timeZone : currentTz;
-  const afterMs = Date.parse(after);
-  const { recurrence } = item;
-  if (!recurrence) {
-    const at = wallClockMs(item.localDate, item.localTime, zone);
-    return at > afterMs ? toIso(at) : null;
-  }
-  const untilMs = recurrence.until
-    ? wallClockMs(addDays(recurrence.until, 1), "00:00", item.timeZone) - 1000
-    : Infinity;
-  const afterLocal = addDays(utcToWallClock(after, zone).date, -1);
-  let from = item.localDate > afterLocal ? item.localDate : afterLocal;
-  for (let i = 0; i < MAX_CANDIDATES; i++) {
-    const date = candidateOnOrAfter(recurrence, from);
-    const at = wallClockMs(date, item.localTime, zone);
-    if (at > untilMs) return null;
-    if (at > afterMs) return toIso(at);
-    from = addDays(date, 1);
-  }
-  return null;
-}

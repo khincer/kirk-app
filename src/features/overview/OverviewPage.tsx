@@ -10,7 +10,7 @@ import { Icon, type IconName } from "../../shared/ui/Icon";
 import { PageHeading } from "../../shared/ui/PageHeading";
 import { StateMessage } from "../../shared/ui/StateMessage";
 import { Timeline } from "../../shared/ui/Timeline";
-import { occurrencesOn, timelineEntries } from "../agenda/dayPlan";
+import { dayRange, timelineEntries } from "../agenda/dayPlan";
 import { RemindersPausedNotice } from "../notifications/RemindersPausedNotice";
 import { useReminderActions } from "../reminders/useReminderActions";
 
@@ -26,26 +26,26 @@ export function OverviewPage() {
   const { api, zone, now, version } = useEnv();
   const openEditor = useOpenEditor();
   const { toggle, error: actionError } = useReminderActions();
+  const tz = zone();
+  const today = todayIn(tz, now());
   const data = useAsync(
     () =>
       Promise.all([
-        api.listItems({ filter: "all" }),
+        api.occurrencesInRange(dayRange(today, today, tz)),
         api.listItems({ filter: "overdue" }),
         api.listItems({ filter: "upcoming" }),
         api.listCategories(),
         api.listConflicts(),
-      ]).then(([all, overdue, upcoming, categories, conflicts]) => ({
-        all,
+      ]).then(([todays, overdue, upcoming, categories, conflicts]) => ({
+        todays,
         overdue,
         upcoming,
         categories,
         conflicts,
       })),
-    [api, version],
+    [api, version, today, tz],
   );
 
-  const tz = zone();
-  const today = todayIn(tz, now());
   const hour = Number(utcToWallClock(now().toISOString(), tz).time.slice(0, 2));
   const open = (item: Item) => openEditor({ itemId: item.id });
 
@@ -83,8 +83,7 @@ export function OverviewPage() {
     );
   }
 
-  const { all, overdue, upcoming, categories, conflicts } = data.data;
-  const todays = occurrencesOn(all, today, tz);
+  const { todays, overdue, upcoming, categories, conflicts } = data.data;
   const openToday = todays.filter((o) => !o.item.completed);
   const doneToday = todays.length - openToday.length;
   const overdueEarlier = overdue.filter((i) => !todays.some((o) => o.item.id === i.id));

@@ -201,3 +201,23 @@ pub struct OccurrencesQuery {
     pub count: usize,
     pub current_tz: String,
 }
+
+/// Every occurrence of every live item with `from <= at < to`, past ones
+/// included (for the agenda and the overview).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OccurrenceRangeQuery {
+    /// RFC 3339 instant, inclusive.
+    pub from: String,
+    /// RFC 3339 instant, exclusive.
+    pub to: String,
+    pub current_tz: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OccurrenceDto {
+    pub item: ItemDto,
+    /// RFC 3339 UTC.
+    pub at: String,
+}

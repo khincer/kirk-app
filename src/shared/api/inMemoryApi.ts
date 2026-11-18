@@ -27,14 +27,8 @@ import {
   type GitHubRepo,
   type GitHubStatus,
 } from "./types";
-import {
-  addDays,
-  formatInstant,
-  isValidZone,
-  nextOccurrence,
-  utcToWallClock,
-  wallClockToUtc,
-} from "../time/zones";
+import { addDays, formatInstant, isValidZone, utcToWallClock, wallClockToUtc } from "../time/zones";
+import { nextOccurrence, occurrencesBetween } from "./inMemoryOccurrences";
 
 type StoredItem = Omit<Item, "startsAt" | "dueAt"> & { deleted: boolean };
 
@@ -489,6 +483,18 @@ export function createInMemoryApi(options: InMemoryOptions = {}): InMemoryApi {
         after = next;
       }
       return out;
+    },
+
+    async occurrencesInRange({ from, to }) {
+      return state.items
+        .filter((i) => !i.deleted)
+        .flatMap((item) => {
+          const dto = toDto(item);
+          return occurrencesBetween(item, from, to, zone()).map((at) => ({ item: dto, at }));
+        })
+        .sort((a, b) =>
+          a.at === b.at ? a.item.title.localeCompare(b.item.title) : a.at < b.at ? -1 : 1,
+        );
     },
 
     async listCategories() {

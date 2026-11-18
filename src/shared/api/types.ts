@@ -90,6 +90,19 @@ export type OccurrencesQuery =
   | { itemId: string; count: number }
   | { draft: ItemInput; count: number };
 
+/** Instants are RFC 3339; `from` is inclusive, `to` exclusive. */
+export interface OccurrenceRangeQuery {
+  from: string;
+  to: string;
+}
+
+/** One occurrence of a live item. */
+export interface Occurrence {
+  item: Item;
+  /** RFC 3339 UTC. */
+  at: string;
+}
+
 export type ErrorCode =
   | "validation"
   | "not_found"
@@ -231,6 +244,8 @@ export interface OrganizerApi {
   deleteItem(id: string): Promise<void>;
   /** Next `count` occurrences (RFC 3339 UTC) of a stored item or an unsaved draft. */
   nextOccurrences(query: OccurrencesQuery): Promise<string[]>;
+  /** Every occurrence of every live item in the range, earliest first, past ones included. */
+  occurrencesInRange(query: OccurrenceRangeQuery): Promise<Occurrence[]>;
   listCategories(): Promise<Category[]>;
   createCategory(input: CategoryInput): Promise<Category>;
   updateCategory(id: string, input: CategoryInput): Promise<Category>;

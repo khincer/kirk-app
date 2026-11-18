@@ -10,7 +10,6 @@ import {
   itemTextConflict,
   type InMemoryState,
 } from "../shared/api/inMemoryApi";
-import { memoryPreferenceStore } from "../shared/preferences/preferences";
 
 const ZONE = "Europe/Madrid";
 /** Tuesday 17 Nov 2026, 10:00 in Madrid. */
@@ -50,11 +49,10 @@ async function renderApp(build: (state: InMemoryState) => void = () => {}) {
       return state;
     },
   });
-  const preferences = memoryPreferenceStore();
-  render(<App env={{ api, zone: () => ZONE, now: () => NOW, preferences }} />);
+  render(<App env={{ api, zone: () => ZONE, now: () => NOW }} />);
   // The app opens once the session has loaded.
   await screen.findByRole("navigation", { name: "Main" });
-  return { api, preferences, user: userEvent.setup() };
+  return { api, user: userEvent.setup() };
 }
 
 function mainNav() {

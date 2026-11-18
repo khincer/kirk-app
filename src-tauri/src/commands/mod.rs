@@ -14,6 +14,8 @@ pub mod seed;
 pub mod service;
 
 #[cfg(test)]
+mod golden;
+#[cfg(test)]
 mod tests;
 
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -133,6 +135,14 @@ pub fn next_occurrences(
     query: OccurrencesQuery,
 ) -> CommandResult<Vec<String>> {
     service::next_occurrences(&*state.lock()?, &query, Utc::now())
+}
+
+#[tauri::command]
+pub fn occurrences_in_range(
+    state: State<'_, AppState>,
+    query: OccurrenceRangeQuery,
+) -> CommandResult<Vec<OccurrenceDto>> {
+    service::occurrences_in_range(&*state.lock()?, &query, Utc::now())
 }
 
 #[tauri::command]

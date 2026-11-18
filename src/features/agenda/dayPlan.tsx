@@ -1,23 +1,22 @@
-import type { Category, Item } from "../../shared/api/types";
-import { occurrencesBetween } from "../../shared/time/calendar";
+import type { Category, Item, Occurrence } from "../../shared/api/types";
 import { recurrenceSummary } from "../../shared/time/recurrence";
 import { addDays, formatTime, wallClockToUtc } from "../../shared/time/zones";
 import { CategoryPill } from "../../shared/ui/badges";
 import { categoryTone } from "../../shared/ui/categoryTone";
 import type { TimelineEntry } from "../../shared/ui/Timeline";
 
-export interface Occurrence {
-  item: Item;
-  at: string;
+/** The instants that bound the calendar days `first` to `last` in `zone`. */
+export function dayRange(first: string, last: string, zone: string) {
+  return {
+    from: wallClockToUtc(first, "00:00", zone),
+    to: wallClockToUtc(addDays(last, 1), "00:00", zone),
+  };
 }
 
-/** Every occurrence on the calendar day `date` in `zone`, earliest first. */
-export function occurrencesOn(items: Item[], date: string, zone: string): Occurrence[] {
-  const from = wallClockToUtc(date, "00:00", zone);
-  const to = wallClockToUtc(addDays(date, 1), "00:00", zone);
-  return items
-    .flatMap((item) => occurrencesBetween(item, from, to, zone).map((at) => ({ item, at })))
-    .sort((a, b) => (a.at === b.at ? a.item.title.localeCompare(b.item.title) : a.at < b.at ? -1 : 1));
+/** The occurrences on the calendar day `date` in `zone` (input is sorted, so is the output). */
+export function occurrencesOn(occurrences: Occurrence[], date: string, zone: string): Occurrence[] {
+  const { from, to } = dayRange(date, date, zone);
+  return occurrences.filter((o) => Date.parse(o.at) >= Date.parse(from) && Date.parse(o.at) < Date.parse(to));
 }
 
 /** Timeline rows for a list of occurrences. */

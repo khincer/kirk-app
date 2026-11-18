@@ -194,6 +194,7 @@ pub fn run() {
             commands::set_completed,
             commands::delete_item,
             commands::next_occurrences,
+            commands::occurrences_in_range,
             commands::list_categories,
             commands::create_category,
             commands::update_category,
