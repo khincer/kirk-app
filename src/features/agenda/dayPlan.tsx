@@ -26,7 +26,7 @@ export function timelineEntries(
   zone: string,
   open: (item: Item) => void,
 ): TimelineEntry[] {
-  return occurrences.map(({ item, at }) => {
+  return occurrences.map(({ item, at, completed }) => {
     const category = categories.find((c) => c.id === item.categoryId);
     const detail = item.recurrence
       ? recurrenceSummary(item.recurrence)
@@ -38,7 +38,7 @@ export function timelineEntries(
       time: formatTime(at, zone),
       title: item.title,
       tone: categoryTone(item.categoryId),
-      done: item.completed,
+      done: completed,
       onOpen: () => open(item),
       meta: (
         <>

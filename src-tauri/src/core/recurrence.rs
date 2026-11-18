@@ -258,6 +258,36 @@ pub fn next_occurrence(item: &Item, after: DateTime<Utc>, current_tz: Tz) -> Opt
     None
 }
 
+/// The calendar date of the occurrence of `item` at `at`: its wall-clock
+/// date in the zone it resolves in (the item's own zone when fixed,
+/// `current_tz` when floating). This is how an occurrence is identified
+/// (see [`crate::core::domain::OccurrenceState`]).
+pub fn occurrence_date(item: &Item, at: DateTime<Utc>, current_tz: Tz) -> NaiveDate {
+    let zone = match item.time_mode {
+        TimeMode::Fixed => item.time_zone,
+        TimeMode::Floating => current_tz,
+    };
+    at.with_timezone(&zone).date_naive()
+}
+
+/// Like [`next_occurrence`], skipping occurrences whose date `is_done`.
+pub fn next_pending_occurrence(
+    item: &Item,
+    after: DateTime<Utc>,
+    current_tz: Tz,
+    is_done: impl Fn(NaiveDate) -> bool,
+) -> Option<DateTime<Utc>> {
+    let mut after = after;
+    for _ in 0..MAX_CANDIDATES {
+        let at = next_occurrence(item, after, current_tz)?;
+        if !is_done(occurrence_date(item, at, current_tz)) {
+            return Some(at);
+        }
+        after = at;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -482,6 +512,68 @@ mod tests {
         assert_eq!(
             next_occurrence(&it, utc(2026, 10, 31, 6, 0), UTC),
             Some(utc(2026, 11, 1, 5, 30))
+        );
+    }
+
+    fn date(y: i32, m: u32, d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    }
+
+    #[test]
+    fn occurrence_date_is_the_wall_clock_date_where_the_occurrence_resolves() {
+        // 23:30 in Madrid on Jan 10 is 22:30Z; in New York it is still 17:30 on Jan 10.
+        let mut it = item(
+            utc(2026, 1, 10, 22, 30),
+            Madrid,
+            TimeMode::Fixed,
+            Some(Recurrence::daily()),
+        );
+        let at = next_occurrence(&it, utc(2026, 1, 11, 0, 0), New_York).unwrap();
+        assert_eq!(at, utc(2026, 1, 11, 22, 30));
+        assert_eq!(occurrence_date(&it, at, New_York), date(2026, 1, 11));
+
+        // A floating occurrence keeps its date when seen from another zone,
+        // although its instant moves: the Jan 10 one is 22:30Z from Madrid
+        // and 04:30Z the next day from New York.
+        it.time_mode = TimeMode::Floating;
+        let in_madrid = next_occurrence(&it, utc(2026, 1, 10, 0, 0), Madrid).unwrap();
+        let in_new_york = next_occurrence(&it, utc(2026, 1, 10, 0, 0), New_York).unwrap();
+        assert_eq!(in_madrid, utc(2026, 1, 10, 22, 30));
+        assert_eq!(in_new_york, utc(2026, 1, 11, 4, 30));
+        assert_eq!(occurrence_date(&it, in_madrid, Madrid), date(2026, 1, 10));
+        assert_eq!(
+            occurrence_date(&it, in_new_york, New_York),
+            date(2026, 1, 10)
+        );
+    }
+
+    #[test]
+    fn next_pending_occurrence_skips_done_dates() {
+        let it = item(
+            utc(2026, 1, 10, 7, 0),
+            UTC,
+            TimeMode::Fixed,
+            Some(Recurrence::daily()),
+        );
+        let done = [date(2026, 1, 15), date(2026, 1, 16)];
+        assert_eq!(
+            next_pending_occurrence(&it, utc(2026, 1, 15, 0, 0), UTC, |d| done.contains(&d)),
+            Some(utc(2026, 1, 17, 7, 0))
+        );
+        assert_eq!(
+            next_pending_occurrence(&it, utc(2026, 1, 15, 0, 0), UTC, |_| false),
+            Some(utc(2026, 1, 15, 7, 0))
+        );
+        // Every remaining occurrence done: nothing pending.
+        let ended = item(
+            utc(2026, 1, 10, 7, 0),
+            UTC,
+            TimeMode::Fixed,
+            Some(Recurrence::daily().with_until(utc(2026, 1, 11, 7, 0))),
+        );
+        assert_eq!(
+            next_pending_occurrence(&ended, utc(2026, 1, 9, 0, 0), UTC, |_| true),
+            None
         );
     }
 

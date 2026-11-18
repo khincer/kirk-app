@@ -92,10 +92,12 @@ pub struct ItemDto {
     pub time_zone: String,
     pub time_mode: TimeModeDto,
     pub recurrence: Option<RecurrenceDto>,
+    /// A one-off item is done; for a recurring item, the whole series has
+    /// ended (single occurrences are marked done on their own).
     pub completed: bool,
     /// When the item is due next, RFC 3339 UTC: the single instant of a
     /// one-off item (even if past), or the next occurrence of a recurring
-    /// one. `None` once a recurrence has ended.
+    /// one that is not marked done. `None` once a recurrence has ended.
     pub due_at: Option<String>,
 }
 
@@ -139,6 +141,8 @@ pub struct CategoryInput {
 pub enum RecordTypeDto {
     Item,
     Category,
+    /// The done state of one occurrence of a recurring item.
+    Occurrence,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,4 +224,7 @@ pub struct OccurrenceDto {
     pub item: ItemDto,
     /// RFC 3339 UTC.
     pub at: String,
+    /// This occurrence is done: marked done on its own for a recurring
+    /// item, the item's own `completed` for a one-off.
+    pub completed: bool,
 }

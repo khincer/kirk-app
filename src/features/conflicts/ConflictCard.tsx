@@ -7,6 +7,13 @@ interface Props {
   onResolve: (conflict: Conflict, keep: ConflictKeep) => void;
 }
 
+const RECORD_KINDS: Record<Conflict["recordType"], string> = {
+  item: "Reminder",
+  category: "Category",
+  // The record title names the day, e.g. "Pills, Tue 17 Nov 2026".
+  occurrence: "One day of a repeating reminder",
+};
+
 function Value({ segments }: { segments: Segments }) {
   return (
     <p className="version-value">
@@ -20,7 +27,7 @@ function Value({ segments }: { segments: Segments }) {
 /** One record that two devices disagree on, with both versions side by side. */
 export function ConflictCard({ conflict, busy, onResolve }: Props) {
   const headingId = `conflict-${conflict.id}`;
-  const recordKind = conflict.recordType === "item" ? "Reminder" : "Category";
+  const recordKind = RECORD_KINDS[conflict.recordType];
   const deletion = conflict.kind === "deleteVsEdit";
   const diff = splitDifference(conflict.localValue, conflict.remoteValue);
 

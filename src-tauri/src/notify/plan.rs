@@ -4,12 +4,12 @@
 
 use std::collections::HashSet;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use chrono_tz::Tz;
 use uuid::Uuid;
 
 use crate::core::domain::{Item, ItemKind};
-use crate::core::recurrence::next_occurrence;
+use crate::core::recurrence::{next_occurrence, next_pending_occurrence, occurrence_date};
 
 /// One occurrence of one item: the unit that is notified exactly once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -81,7 +81,8 @@ const MAX_PER_ITEM: usize = 10_000;
 ///   device never ran the scheduler: nothing historical is shown.
 /// - Due occurrences are those in `(max(last_run, now - lookback), now]`
 ///   that are not in `fired`.
-/// - Completed and deleted items never notify. `current_tz` resolves
+/// - Completed and deleted items never notify, nor do occurrences marked
+///   done (`done`: item id and occurrence date). `current_tz` resolves
 ///   floating items; fixed items keep their own zone.
 pub fn plan(
     items: &[Item],
@@ -89,15 +90,22 @@ pub fn plan(
     current_tz: Tz,
     last_run: Option<DateTime<Utc>>,
     fired: &HashSet<Occurrence>,
+    done: &HashSet<(Uuid, NaiveDate)>,
     policy: &Policy,
 ) -> Plan {
     let live: Vec<&Item> = items
         .iter()
         .filter(|i| !i.completed && !i.deleted)
         .collect();
+    let is_done =
+        |item: &Item, at| done.contains(&(item.id, occurrence_date(item, at, current_tz)));
     let next_at = live
         .iter()
-        .filter_map(|item| next_occurrence(item, now, current_tz))
+        .filter_map(|item| {
+            next_pending_occurrence(item, now, current_tz, |date| {
+                done.contains(&(item.id, date))
+            })
+        })
         .min();
 
     let Some(last_run) = last_run else {
@@ -122,7 +130,7 @@ pub fn plan(
                 item_id: item.id,
                 at,
             };
-            if !fired.contains(&occurrence) {
+            if !fired.contains(&occurrence) && !is_done(item, at) {
                 due.push((item, occurrence));
             }
             after = at;
@@ -210,6 +218,7 @@ mod tests {
             now,
             UTC,
             Some(last_run),
+            &HashSet::new(),
             &HashSet::new(),
             &Policy::default(),
         )
@@ -316,6 +325,7 @@ mod tests {
             UTC,
             Some(utc(2026, 11, 18, 8, 0)),
             &fired,
+            &HashSet::new(),
             &Policy::default(),
         );
         assert!(plan.notices.is_empty());
@@ -340,6 +350,7 @@ mod tests {
             utc(2026, 11, 18, 9, 0),
             UTC,
             None,
+            &HashSet::new(),
             &HashSet::new(),
             &Policy::default(),
         );
@@ -415,6 +426,7 @@ mod tests {
                 New_York,
                 Some(last),
                 &HashSet::new(),
+                &HashSet::new(),
                 &Policy::default(),
             )
         };
@@ -436,6 +448,72 @@ mod tests {
         ];
         let plan = run(&items, utc(2026, 11, 18, 10, 0), utc(2026, 11, 18, 9, 59));
         assert_eq!(plan.next_at, Some(utc(2026, 11, 18, 18, 0)));
+    }
+
+    fn nov(day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 11, day).unwrap()
+    }
+
+    fn run_with_done(
+        items: &[Item],
+        now: DateTime<Utc>,
+        last_run: DateTime<Utc>,
+        done: &HashSet<(Uuid, NaiveDate)>,
+    ) -> Plan {
+        plan(
+            items,
+            now,
+            UTC,
+            Some(last_run),
+            &HashSet::new(),
+            done,
+            &Policy::default(),
+        )
+    }
+
+    #[test]
+    fn completed_occurrences_do_not_notify_and_next_at_skips_them() {
+        let item = daily("Pills", utc(2026, 11, 1, 8, 0));
+        let done = HashSet::from([(item.id, nov(18)), (item.id, nov(19))]);
+        let plan = run_with_done(
+            std::slice::from_ref(&item),
+            utc(2026, 11, 18, 8, 1),
+            utc(2026, 11, 18, 7, 59),
+            &done,
+        );
+        assert!(plan.notices.is_empty());
+        assert!(plan.fired.is_empty());
+        assert_eq!(plan.next_at, Some(utc(2026, 11, 20, 8, 0)));
+        // Other items' occurrences on the same day still notify.
+        let other = daily("Water", utc(2026, 11, 1, 8, 0));
+        let plan = run_with_done(
+            &[item, other],
+            utc(2026, 11, 18, 8, 1),
+            utc(2026, 11, 18, 7, 59),
+            &done,
+        );
+        assert_eq!(titles(&plan), vec!["Water"]);
+    }
+
+    #[test]
+    fn missed_reminder_catch_up_ignores_completed_occurrences() {
+        // Seven missed occurrences (Nov 12 to 18), five of them already done.
+        let item = daily("Pills", utc(2026, 10, 1, 8, 0));
+        let done: HashSet<_> = (13..=17).map(|d| (item.id, nov(d))).collect();
+        let plan = run_with_done(
+            &[item],
+            utc(2026, 11, 18, 9, 0),
+            utc(2026, 11, 10, 9, 0),
+            &done,
+        );
+        assert_eq!(titles(&plan), vec!["Pills", "Pills"]);
+        let at: Vec<_> = plan.fired.iter().map(|o| o.at).collect();
+        assert_eq!(at, vec![utc(2026, 11, 12, 8, 0), utc(2026, 11, 18, 8, 0)]);
+        assert!(
+            plan.notices
+                .iter()
+                .all(|n| matches!(n, Notice::Occurrence { missed: true, .. }))
+        );
     }
 
     #[test]

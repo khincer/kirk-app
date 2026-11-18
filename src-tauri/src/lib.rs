@@ -192,6 +192,7 @@ pub fn run() {
             commands::create_item,
             commands::update_item,
             commands::set_completed,
+            commands::set_occurrence_completed,
             commands::delete_item,
             commands::next_occurrences,
             commands::occurrences_in_range,

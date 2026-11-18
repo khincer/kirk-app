@@ -86,6 +86,30 @@ export function nextOccurrence(item: Schedulable, after: string, currentTz: stri
   return null;
 }
 
+/**
+ * The calendar date that identifies an occurrence: its wall-clock date in the
+ * zone it resolves in (own zone when fixed, `currentTz` when floating).
+ */
+export function occurrenceDate(item: Schedulable, at: string, currentTz: string): string {
+  return utcToWallClock(at, item.timeMode === "fixed" ? item.timeZone : currentTz).date;
+}
+
+/** Like `nextOccurrence`, skipping occurrences whose date `isDone`. */
+export function nextPendingOccurrence(
+  item: Schedulable,
+  after: string,
+  currentTz: string,
+  isDone: (date: string) => boolean,
+): string | null {
+  let from = after;
+  for (let i = 0; i < MAX_CANDIDATES; i++) {
+    const at = nextOccurrence(item, from, currentTz);
+    if (!at || !isDone(occurrenceDate(item, at, currentTz))) return at;
+    from = at;
+  }
+  return null;
+}
+
 /** Occurrences (RFC 3339 UTC) with `from <= at < to`, past ones included. */
 export function occurrencesBetween(
   item: Schedulable,

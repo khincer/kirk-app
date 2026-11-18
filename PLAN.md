@@ -7,7 +7,7 @@ Build a private personal hub for Android and Windows, using Rust for app logic a
 - Entities: events, reminders, categories, sync state. Payments, birthdays, medical appointments, job applications, and email-linked reminders are modeled through shared categories and notes.
 - Every record has a client-generated UUID, `user_id`, `created_at`, `updated_at`, and a `deleted_at` tombstone (no hard deletes until the tombstone has synced everywhere).
 - Every syncable field carries its own revision (hybrid logical clock), so concurrent edits can be compared per field.
-- Recurrence: daily, weekly on selected days, monthly on a day of month, yearly, each with an optional end date. Store as an RRULE subset so it can grow later. No per-occurrence exceptions in v1.
+- Recurrence: daily, weekly on selected days, monthly on a day of month, yearly, each with an optional end date. Store as an RRULE subset so it can grow later. Each occurrence can be marked done on its own (synced as an `occurrence` record, see `docs/sync.md`); no other per-occurrence exceptions (moving or skipping one) in v1.
 - Time: store instants in UTC plus an IANA time zone. Each item is either:
   - **Floating**: fires at the same wall-clock time wherever the user is (routines, medication).
   - **Fixed**: pinned to its original time zone (appointments, calls).

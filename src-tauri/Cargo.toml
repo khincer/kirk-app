@@ -26,7 +26,7 @@ serde_json = "1"
 # SQLCipher with a vendored OpenSSL. On Windows, OpenSSL's build needs a
 # native Perl (Strawberry Perl) and NASM; see docs/storage.md.
 rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }
-uuid = { version = "1.29.3", features = ["v4", "serde"] }
+uuid = { version = "1.29.3", features = ["v4", "v5", "serde"] }
 chrono = { version = "0.4.45", features = ["serde"] }
 chrono-tz = { version = "0.10.4", features = ["serde"] }
 thiserror = "2.0.21"

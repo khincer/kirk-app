@@ -1,7 +1,7 @@
 //! Command logic over a [`Store`], free of any Tauri runtime so it can be
 //! unit-tested with an in-memory store. `now` is injected for the same reason.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use chrono::{
     DateTime, Days, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, Offset, SecondsFormat,
@@ -13,10 +13,13 @@ use uuid::Uuid;
 use super::dto::*;
 use super::error::{CommandError, CommandResult};
 use crate::core::domain::{
-    Category, CategoryField, FieldRevs, Item, ItemField, ItemFieldValue, ItemKind, TimeMode,
+    Category, CategoryField, FieldRevs, Item, ItemField, ItemFieldValue, ItemKind, OccurrenceField,
+    TimeMode,
 };
 use crate::core::merge::{Conflict, Side};
-use crate::core::recurrence::{Frequency, Recurrence, Weekday, next_occurrence};
+use crate::core::recurrence::{
+    Frequency, Recurrence, Weekday, next_occurrence, next_pending_occurrence, occurrence_date,
+};
 use crate::core::store::{ConflictChoice, RecordType, Store};
 
 /// Upper bound for occurrence previews.
@@ -38,12 +41,13 @@ pub fn list_items(
     let today = now.with_timezone(&tz).date_naive();
     let tomorrow_start = local_midnight(tz, today, 1)?;
     let window_end = local_midnight(tz, today, 1 + UPCOMING_DAYS)?;
+    let done = store.completed_occurrences()?;
 
     let mut rows: Vec<(Option<DateTime<Utc>>, Item)> = store
         .list_items()?
         .into_iter()
         .filter(|item| category.is_none() || item.category_id == category)
-        .map(|item| (due_at(&item, now, tz), item))
+        .map(|item| (due_at(&item, now, tz, &done), item))
         .filter(|(due, item)| match query.filter {
             ItemFilter::All => true,
             ItemFilter::Completed => item.completed,
@@ -69,7 +73,7 @@ pub fn get_item(
 ) -> CommandResult<ItemDto> {
     let tz = parse_tz(current_tz)?;
     let item = live_item(store, parse_id(id)?)?;
-    Ok(item_dto(&item, due_at(&item, now, tz)))
+    current_dto(store, &item, now, tz)
 }
 
 pub fn create_item(
@@ -82,7 +86,7 @@ pub fn create_item(
     let item = item_from_input(Uuid::new_v4(), input)?;
     check_category(store, item.category_id)?;
     let stored = store.create_item(&item)?;
-    Ok(item_dto(&stored, due_at(&stored, now, tz)))
+    current_dto(store, &stored, now, tz)
 }
 
 pub fn update_item(
@@ -100,7 +104,7 @@ pub fn update_item(
         check_category(store, item.category_id)?;
     }
     let stored = store.update_item(&item)?;
-    Ok(item_dto(&stored, due_at(&stored, now, tz)))
+    current_dto(store, &stored, now, tz)
 }
 
 pub fn set_completed(
@@ -114,10 +118,39 @@ pub fn set_completed(
     let mut item = live_item(store, parse_id(id)?)?;
     item.completed = completed;
     let stored = store.update_item(&item)?;
-    Ok(item_dto(&stored, due_at(&stored, now, tz)))
+    current_dto(store, &stored, now, tz)
 }
 
-/// Tombstones the item; it stays stored until the delete has synced.
+/// Marks one occurrence of a recurring item done (or not done again) without
+/// touching the rest of the series. `occurrence_at` must be one of the
+/// item's occurrences as computed in `current_tz`.
+pub fn set_occurrence_completed(
+    store: &mut Store,
+    id: &str,
+    occurrence_at: &str,
+    completed: bool,
+    current_tz: &str,
+    now: DateTime<Utc>,
+) -> CommandResult<ItemDto> {
+    let tz = parse_tz(current_tz)?;
+    let at = parse_instant(occurrence_at)?;
+    let item = live_item(store, parse_id(id)?)?;
+    if item.recurrence.is_none() {
+        return Err(CommandError::invalid_input(
+            "only repeating items have occurrences; mark the item itself done",
+        ));
+    }
+    if next_occurrence(&item, at - TimeDelta::nanoseconds(1), tz) != Some(at) {
+        return Err(CommandError::invalid_input(format!(
+            "not an occurrence of this item: {occurrence_at}"
+        )));
+    }
+    store.set_occurrence_completed(item.id, occurrence_date(&item, at, tz), completed)?;
+    current_dto(store, &item, now, tz)
+}
+
+/// Tombstones the item (and its occurrence states); it stays stored until
+/// the delete has synced.
 pub fn delete_item(store: &mut Store, id: &str) -> CommandResult<()> {
     let item = live_item(store, parse_id(id)?)?;
     store.soft_delete_item(item.id)?;
@@ -159,8 +192,8 @@ pub fn next_occurrences(
 }
 
 /// Every occurrence of every live item with `from <= at < to`, earliest
-/// first (ties by title). Completed items are included: the views show them
-/// as done.
+/// first (ties by title), each with its own done state. Completed items are
+/// included: the views show them as done.
 pub fn occurrences_in_range(
     store: &Store,
     query: &OccurrenceRangeQuery,
@@ -169,19 +202,24 @@ pub fn occurrences_in_range(
     let tz = parse_tz(&query.current_tz)?;
     let from = parse_instant(&query.from)?;
     let to = parse_instant(&query.to)?;
+    let done = store.completed_occurrences()?;
     let mut rows: Vec<(DateTime<Utc>, OccurrenceDto)> = Vec::new();
     for item in store.list_items()? {
-        let dto = item_dto(&item, due_at(&item, now, tz));
+        let dto = item_dto(&item, due_at(&item, now, tz, &done));
         // `next_occurrence` is strictly "after", so start just before `from`.
         let mut after = from - TimeDelta::nanoseconds(1);
         for _ in 0..MAX_IN_RANGE {
             match next_occurrence(&item, after, tz) {
                 Some(at) if at < to => {
+                    let completed = item.completed
+                        || (item.recurrence.is_some()
+                            && done.contains(&(item.id, occurrence_date(&item, at, tz))));
                     rows.push((
                         at,
                         OccurrenceDto {
                             item: dto.clone(),
                             at: iso(at),
+                            completed,
                         },
                     ));
                     after = at;
@@ -247,6 +285,11 @@ pub fn list_conflicts(store: &Store) -> CommandResult<Vec<ConflictDto>> {
                     store
                         .get_category(stored.record_id)?
                         .map_or_else(|| "Unknown category".into(), |c| c.name),
+                    chrono_tz::UTC,
+                ),
+                RecordType::Occurrence => (
+                    RecordTypeDto::Occurrence,
+                    occurrence_title(store, stored.record_id)?,
                     chrono_tz::UTC,
                 ),
             };
@@ -318,15 +361,62 @@ fn describe_conflict(
                 .collect();
             delete_vs_edit(*deleted_side, &edited)
         }
+        Conflict::OccurrenceField(c) => (
+            occurrence_field_label(c.field).into(),
+            occurrence_value_text(c.field, &c.local_value),
+            occurrence_value_text(c.field, &c.remote_value),
+        ),
+        Conflict::OccurrenceDeleteVsEdit {
+            deleted_side,
+            edited_fields,
+        } => {
+            let edited: Vec<&str> = edited_fields
+                .iter()
+                .map(|f| occurrence_field_label(*f))
+                .collect();
+            delete_vs_edit(*deleted_side, &edited)
+        }
     })
+}
+
+/// The item's title and the day of the occurrence, e.g. "Pills, Tue 17 Nov 2026".
+fn occurrence_title(store: &Store, id: Uuid) -> CommandResult<String> {
+    let Some(occurrence) = store.get_occurrence(id)? else {
+        return Ok("Unknown occurrence".into());
+    };
+    let title = store
+        .get_item(occurrence.item_id)?
+        .map_or_else(|| "Unknown item".into(), |i| i.title);
+    Ok(format!(
+        "{title}, {}",
+        occurrence.date.format("%a %-d %b %Y")
+    ))
+}
+
+fn occurrence_field_label(field: OccurrenceField) -> &'static str {
+    match field {
+        OccurrenceField::ItemId => "Reminder",
+        OccurrenceField::OccurrenceDate => "Date",
+        OccurrenceField::Completed => "Completion",
+        OccurrenceField::Deleted => "Deleted",
+    }
+}
+
+fn occurrence_value_text(field: OccurrenceField, value: &serde_json::Value) -> String {
+    match (field, value) {
+        (OccurrenceField::Completed, serde_json::Value::Bool(true)) => "Done".into(),
+        (OccurrenceField::Completed, serde_json::Value::Bool(false)) => "Not done".into(),
+        _ => json_text(value),
+    }
 }
 
 /// The side that deleted the record, for delete-vs-edit conflicts only.
 fn deleted_side(conflict: &Conflict) -> Option<Side> {
     match conflict {
         Conflict::DeleteVsEdit { deleted_side, .. }
-        | Conflict::CategoryDeleteVsEdit { deleted_side, .. } => Some(*deleted_side),
-        Conflict::Field(_) | Conflict::CategoryField(_) => None,
+        | Conflict::CategoryDeleteVsEdit { deleted_side, .. }
+        | Conflict::OccurrenceDeleteVsEdit { deleted_side, .. } => Some(*deleted_side),
+        Conflict::Field(_) | Conflict::CategoryField(_) | Conflict::OccurrenceField(_) => None,
     }
 }
 
@@ -612,14 +702,21 @@ fn weekday_dto(day: Weekday) -> WeekdayDto {
 // ----- helpers -----
 
 /// When the item is due: the single instant of a one-off item (even if
-/// past), or the next occurrence after `now` of a recurring one.
-fn due_at(item: &Item, now: DateTime<Utc>, tz: Tz) -> Option<DateTime<Utc>> {
-    let after = if item.recurrence.is_some() {
-        now
-    } else {
-        DateTime::<Utc>::MIN_UTC
-    };
-    next_occurrence(item, after, tz)
+/// past), or the next occurrence after `now` of a recurring one that is not
+/// in `done` (item id and occurrence date).
+fn due_at(item: &Item, now: DateTime<Utc>, tz: Tz, done: &Done) -> Option<DateTime<Utc>> {
+    if item.recurrence.is_none() {
+        return next_occurrence(item, DateTime::<Utc>::MIN_UTC, tz);
+    }
+    next_pending_occurrence(item, now, tz, |date| done.contains(&(item.id, date)))
+}
+
+type Done = HashSet<(Uuid, NaiveDate)>;
+
+/// The item as the UI sees it now.
+fn current_dto(store: &Store, item: &Item, now: DateTime<Utc>, tz: Tz) -> CommandResult<ItemDto> {
+    let done = store.completed_occurrences()?;
+    Ok(item_dto(item, due_at(item, now, tz, &done)))
 }
 
 fn live_item(store: &Store, id: Uuid) -> CommandResult<Item> {

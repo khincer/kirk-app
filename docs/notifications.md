@@ -21,8 +21,10 @@ Each pass of the scheduler:
 2. Computes every occurrence in `(max(previous pass, now - 7 days), now]`
    that is not in the fired log. Each occurrence of an item notifies:
    `starts_at` for one-off items, every recurrence for repeating ones.
-   Completed and deleted items never notify. Floating items use the
-   device's current time zone, fixed items their own zone.
+   Completed and deleted items never notify, nor do occurrences of a
+   repeating item that were marked done on their own (ahead of time, or on
+   another device). Floating items use the device's current time zone,
+   fixed items their own zone.
 3. Records those occurrences and the pass time in one transaction, and
    prunes log rows older than 8 days (outside every future window).
 4. Releases the store lock, then shows the notifications.
@@ -41,7 +43,8 @@ status change that is not "syncing" (a finished round, a sign-out wipe).
   are shown on the next pass. Anything more than 5 minutes late is "missed".
 - Up to 3 missed occurrences are shown one by one ("Missed at 09:00"); more
   are collapsed into one notification: "You missed N reminders".
-- Missed occurrences older than 7 days are not shown.
+- Missed occurrences older than 7 days are not shown, nor are missed
+  occurrences already marked done.
 - On a new install, or after sign-out wipes the store, the scheduler has no
   previous pass: nothing historical is shown, only what comes due from then on.
 
@@ -55,7 +58,7 @@ status change that is not "syncing" (a finished round, a sign-out wipe).
 - `permission_denied`: the plugin reports notifications as not allowed.
   On Windows the plugin always reports "granted", so turning notifications
   off in the Windows settings is not detected.
-- `nextAt`: the next occurrence of any live item.
+- `nextAt`: the next occurrence of any live item that is not marked done.
 
 ## Tray and start at login (Windows)
 

@@ -1,7 +1,7 @@
 import { useOpenEditor } from "../../app/editor";
 import { useEnv } from "../../app/env";
 import { agendaHref } from "../../app/routes";
-import type { Category, Item } from "../../shared/api/types";
+import type { Category, Item, Occurrence } from "../../shared/api/types";
 import { useAsync } from "../../shared/hooks/useAsync";
 import { formatDate, relativeDay, todayIn } from "../../shared/time/calendar";
 import type { ReactNode } from "react";
@@ -25,7 +25,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 export function OverviewPage() {
   const { api, zone, now, version } = useEnv();
   const openEditor = useOpenEditor();
-  const { toggle, error: actionError } = useReminderActions();
+  const { toggleAt, error: actionError } = useReminderActions();
   const tz = zone();
   const today = todayIn(tz, now());
   const data = useAsync(
@@ -84,11 +84,14 @@ export function OverviewPage() {
   }
 
   const { todays, overdue, upcoming, categories, conflicts } = data.data;
-  const openToday = todays.filter((o) => !o.item.completed);
+  const openToday = todays.filter((o) => !o.completed);
   const doneToday = todays.length - openToday.length;
   const overdueEarlier = overdue.filter((i) => !todays.some((o) => o.item.id === i.id));
-  const checkIn = [...overdueEarlier.map((item) => ({ item, at: item.dueAt! })), ...todays];
-  const checkInDone = checkIn.filter((o) => o.item.completed).length;
+  const checkIn: Occurrence[] = [
+    ...overdueEarlier.map((item) => ({ item, at: item.dueAt!, completed: item.completed })),
+    ...todays,
+  ];
+  const checkInDone = checkIn.filter((o) => o.completed).length;
   const nowMs = now().getTime();
   const nextUp = [...openToday.map((o) => ({ item: o.item, at: o.at })), ...upcoming.map((i) => ({ item: i, at: i.dueAt! }))]
     .filter((o) => Date.parse(o.at) >= nowMs)
@@ -167,15 +170,14 @@ export function OverviewPage() {
             <StateMessage kind="empty">Nothing to check off today.</StateMessage>
           ) : (
             <ul className="tasks" aria-label="Check-in">
-              {checkIn.map(({ item, at }) => (
+              {checkIn.map((occurrence) => (
                 <CheckInRow
-                  key={`${item.id}-${at}`}
-                  item={item}
-                  at={at}
+                  key={`${occurrence.item.id}-${occurrence.at}`}
+                  occurrence={occurrence}
                   categories={categories}
                   zone={tz}
-                  overdue={!item.completed && Date.parse(at) < nowMs}
-                  onToggle={toggle}
+                  overdue={!occurrence.completed && Date.parse(occurrence.at) < nowMs}
+                  onToggle={(o) => void toggleAt(o.item, o.at, o.completed)}
                 />
               ))}
             </ul>
@@ -215,31 +217,31 @@ function Stat({
   );
 }
 
+/** One occurrence to check off: a repeating item's checkbox marks only this occurrence. */
 function CheckInRow({
-  item,
-  at,
+  occurrence,
   categories,
   zone,
   overdue,
   onToggle,
 }: {
-  item: Item;
-  at: string;
+  occurrence: Occurrence;
   categories: Category[];
   zone: string;
   overdue: boolean;
-  onToggle: (item: Item) => void;
+  onToggle: (occurrence: Occurrence) => void;
 }) {
+  const { item, at, completed } = occurrence;
   const category = categories.find((c) => c.id === item.categoryId);
   return (
-    <li className={`task${item.completed ? " is-done" : ""}`}>
+    <li className={`task${completed ? " is-done" : ""}`}>
       <label className="check-target">
         <input
           type="checkbox"
           className="check"
-          checked={item.completed}
-          onChange={() => onToggle(item)}
-          aria-label={`Mark "${item.title}" as ${item.completed ? "not done" : "done"}`}
+          checked={completed}
+          onChange={() => onToggle(occurrence)}
+          aria-label={`Mark "${item.title}" as ${completed ? "not done" : "done"}`}
         />
       </label>
       <div className="task-text">

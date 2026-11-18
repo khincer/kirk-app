@@ -24,9 +24,31 @@ One row per `(user_id, record_type, record_id, field)`:
   schema). The definer function scopes every statement to `auth.uid()`;
   `server_seq` and `updated_at` are set by the server.
 
+Record types (`record_type`, checked by the server):
+
+| type         | fields                                                                     |
+|--------------|----------------------------------------------------------------------------|
+| `item`       | `kind`, `title`, `notes`, `category_id`, `starts_at`, `time_zone`, `time_mode`, `recurrence`, `completed`, `deleted` |
+| `category`   | `name`, `default_time_mode`, `deleted`                                     |
+| `occurrence` | `item_id`, `occurrence_date`, `completed`, `deleted`                       |
+
+An `occurrence` record is the done state of **one occurrence** of a repeating
+item. Its id is a UUID v5 of the item id and the occurrence date
+(`OccurrenceState::id_for`), so two devices that complete the same occurrence
+write the same rows and converge without a conflict; different occurrences
+are different records and never conflict. Undoing is a normal edit of
+`completed`, so the same occurrence toggled differently on two devices is a
+same-field conflict like any other. The occurrence date is the wall-clock
+date where the occurrence resolves (the item's zone when fixed, the device's
+zone when floating), not the UTC instant: a floating occurrence moves in UTC
+when seen from another zone, but keeps its date. Deleting an item tombstones
+its occurrence records in the same transaction. On a repeating item the item's
+own `completed` means the whole series has ended.
+
 Migrations: `supabase/migrations/*_sync_schema.sql`,
-`supabase/migrations/*_close_direct_write_bypass.sql`.
-SQL tests: `supabase/tests/sync_schema.test.sql` (`supabase test db`).
+`supabase/migrations/*_close_direct_write_bypass.sql`,
+`supabase/migrations/*_occurrence_record_type.sql`.
+SQL tests: `supabase/tests/*.test.sql` (`supabase test db`).
 
 ## Push: compare-and-set per field
 
@@ -177,7 +199,7 @@ not create its own copies.
 - `sign_out("sync_first")` runs a round and refuses (`sync_incomplete`) if
   any change is still pending; nothing is wiped. `sign_out("discard")` wipes
   right away.
-- Wiping (`Store::wipe_all`) deletes items, categories, outbox, base
+- Wiping (`Store::wipe_all`) deletes items, categories, occurrence states, outbox, base
   revisions, conflicts, staging, all sync state (cursor, owner, clock) and
   the local reminder log (see `notifications.md`), then `VACUUM`s the file.
   The app's store (opened with `Store::open_protected`) then deletes the

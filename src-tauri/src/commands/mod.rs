@@ -125,6 +125,26 @@ pub fn set_completed(
 }
 
 #[tauri::command]
+pub fn set_occurrence_completed(
+    state: State<'_, AppState>,
+    id: String,
+    occurrence_at: String,
+    completed: bool,
+    current_tz: String,
+) -> CommandResult<ItemDto> {
+    state.mutate(|store| {
+        service::set_occurrence_completed(
+            store,
+            &id,
+            &occurrence_at,
+            completed,
+            &current_tz,
+            Utc::now(),
+        )
+    })
+}
+
+#[tauri::command]
 pub fn delete_item(state: State<'_, AppState>, id: String) -> CommandResult<()> {
     state.mutate(|store| service::delete_item(store, &id))
 }

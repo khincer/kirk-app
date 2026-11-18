@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -332,11 +332,139 @@ impl Item {
     }
 }
 
+/// Syncable fields of an [`OccurrenceState`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum OccurrenceField {
+    ItemId,
+    OccurrenceDate,
+    Completed,
+    Deleted,
+}
+
+impl OccurrenceField {
+    pub const ALL: [OccurrenceField; 4] = [
+        Self::ItemId,
+        Self::OccurrenceDate,
+        Self::Completed,
+        Self::Deleted,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ItemId => "item_id",
+            Self::OccurrenceDate => "occurrence_date",
+            Self::Completed => "completed",
+            Self::Deleted => "deleted",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.as_str() == s)
+    }
+}
+
+/// Namespace of the deterministic occurrence ids (UUID v5).
+const OCCURRENCE_NAMESPACE: Uuid = Uuid::from_u128(0x6f1d_2c3a_9b4e_4f7a_8c21_5d0e_3b9a_7c64);
+
+/// The done state of one occurrence of a recurring item, synced as its own
+/// record so different occurrences never conflict.
+///
+/// An occurrence is identified by its item and its calendar date (in the
+/// zone the occurrence resolves in: the item's own zone for fixed items, the
+/// current zone for floating ones). A recurrence has at most one occurrence
+/// per date, and the date, unlike the UTC instant, stays the same when a
+/// floating item is seen from another time zone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OccurrenceState {
+    /// [`OccurrenceState::id_for`] of `item_id` and `date`, so two devices
+    /// completing the same occurrence converge on one record.
+    pub id: Uuid,
+    pub item_id: Uuid,
+    pub date: NaiveDate,
+    pub completed: bool,
+    /// Tombstone: set when the item is deleted.
+    pub deleted: bool,
+    pub revs: FieldRevs<OccurrenceField>,
+}
+
+impl OccurrenceState {
+    pub fn id_for(item_id: Uuid, date: NaiveDate) -> Uuid {
+        let name = format!("{item_id}/{}", date.format("%Y-%m-%d"));
+        Uuid::new_v5(&OCCURRENCE_NAMESPACE, name.as_bytes())
+    }
+
+    pub fn new(item_id: Uuid, date: NaiveDate, completed: bool) -> Self {
+        Self {
+            id: Self::id_for(item_id, date),
+            item_id,
+            date,
+            completed,
+            deleted: false,
+            revs: FieldRevs::new(),
+        }
+    }
+
+    /// JSON encoding of a single field value (used for the outbox).
+    pub fn field_json(&self, field: OccurrenceField) -> serde_json::Value {
+        match field {
+            OccurrenceField::ItemId => serde_json::json!(self.item_id.to_string()),
+            OccurrenceField::OccurrenceDate => {
+                serde_json::json!(self.date.format("%Y-%m-%d").to_string())
+            }
+            OccurrenceField::Completed => serde_json::json!(self.completed),
+            OccurrenceField::Deleted => serde_json::json!(self.deleted),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::recurrence::Recurrence;
     use chrono::TimeZone;
+
+    fn day(d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 11, d).unwrap()
+    }
+
+    #[test]
+    fn occurrence_id_is_a_deterministic_v5_uuid_of_item_and_date() {
+        let item = Uuid::new_v4();
+        let id = OccurrenceState::id_for(item, day(20));
+        assert_eq!(id.get_version_num(), 5);
+        // Two devices completing the same occurrence name the same record.
+        assert_eq!(OccurrenceState::id_for(item, day(20)), id);
+        assert_ne!(OccurrenceState::id_for(item, day(21)), id);
+        assert_ne!(OccurrenceState::id_for(Uuid::new_v4(), day(20)), id);
+        let state = OccurrenceState::new(item, day(20), true);
+        assert_eq!(state.id, id);
+        assert!(state.completed && !state.deleted);
+    }
+
+    #[test]
+    fn occurrence_fields_encode_as_plain_json() {
+        let item = Uuid::new_v4();
+        let state = OccurrenceState::new(item, day(20), true);
+        assert_eq!(
+            state.field_json(OccurrenceField::ItemId),
+            serde_json::json!(item.to_string())
+        );
+        assert_eq!(
+            state.field_json(OccurrenceField::OccurrenceDate),
+            serde_json::json!("2026-11-20")
+        );
+        assert_eq!(
+            state.field_json(OccurrenceField::Completed),
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            state.field_json(OccurrenceField::Deleted),
+            serde_json::json!(false)
+        );
+        for field in OccurrenceField::ALL {
+            assert_eq!(OccurrenceField::parse(field.as_str()), Some(field));
+        }
+    }
 
     fn sample() -> Item {
         Item::new(

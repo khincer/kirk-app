@@ -342,6 +342,107 @@ describe("overview and agenda", () => {
   });
 });
 
+describe("repeating reminders", () => {
+  const vitamins = () =>
+    seedItem("Take vitamin D", {
+      localDate: "2026-11-01",
+      localTime: "21:00",
+      recurrence: { frequency: "daily" },
+    });
+  /** Tuesday 17 Nov and Wednesday 18 Nov 2026 in Madrid. */
+  const TUESDAY = { from: "2026-11-16T23:00:00Z", to: "2026-11-17T23:00:00Z" };
+  const WEDNESDAY = { from: "2026-11-17T23:00:00Z", to: "2026-11-18T23:00:00Z" };
+  const doneOn = async (api: Awaited<ReturnType<typeof renderApp>>["api"], day: typeof TUESDAY) =>
+    (await api.occurrencesInRange(day)).map((o) => o.completed);
+
+  it("Done in the list marks only that occurrence and moves on to the next one", async () => {
+    const { user, api } = await renderApp((s) => s.items.push(vitamins()));
+    await goTo(user, "Reminders");
+    await filterBy(user, "Today");
+    const today = await screen.findByRole("list", { name: "Today" });
+
+    await user.click(
+      await within(today).findByRole("checkbox", { name: 'Mark "Take vitamin D" as done' }),
+    );
+
+    expect(await screen.findByText(/"Take vitamin D" marked done for/)).toBeInTheDocument();
+    await waitFor(() => expect(within(today).queryByText("Take vitamin D")).not.toBeInTheDocument());
+    expect(await doneOn(api, TUESDAY)).toEqual([true]);
+    expect(await doneOn(api, WEDNESDAY)).toEqual([false]);
+
+    await filterBy(user, "Upcoming");
+    const upcoming = await screen.findByRole("list", { name: "Upcoming" });
+    const row = (await within(upcoming).findByText("Take vitamin D")).closest("li")!;
+    expect(within(row).getByText("Tomorrow")).toBeInTheDocument();
+    expect(within(row).getByRole("checkbox")).not.toBeChecked();
+
+    await filterBy(user, "Completed");
+    expect(await screen.findByText("Nothing completed yet.")).toBeInTheDocument();
+  });
+
+  it("Undo reopens the occurrence that was just marked done", async () => {
+    const { user, api } = await renderApp((s) => s.items.push(vitamins()));
+    await goTo(user, "Reminders");
+    await filterBy(user, "Today");
+    const today = await screen.findByRole("list", { name: "Today" });
+    await user.click(
+      await within(today).findByRole("checkbox", { name: 'Mark "Take vitamin D" as done' }),
+    );
+    await waitFor(() => expect(within(today).queryByText("Take vitamin D")).not.toBeInTheDocument());
+
+    await user.click(await screen.findByRole("button", { name: "Undo" }));
+
+    // The emptied list was replaced by a message; it comes back with the reminder.
+    const reopened = await screen.findByRole("list", { name: "Today" });
+    expect(await within(reopened).findByText("Take vitamin D")).toBeInTheDocument();
+    expect(await doneOn(api, TUESDAY)).toEqual([false]);
+    expect(await screen.findByText('"Take vitamin D" is open again')).toBeInTheDocument();
+  });
+
+  it("checks one occurrence off in the overview and can uncheck it", async () => {
+    const { user, api } = await renderApp((s) => s.items.push(vitamins()));
+
+    const checkIn = await screen.findByRole("list", { name: "Check-in" });
+    expect(screen.getByText("0 of 1 done")).toBeInTheDocument();
+    await user.click(
+      within(checkIn).getByRole("checkbox", { name: 'Mark "Take vitamin D" as done' }),
+    );
+    expect(await screen.findByText("1 of 1 done")).toBeInTheDocument();
+    expect(await doneOn(api, WEDNESDAY)).toEqual([false]);
+
+    await user.click(
+      await within(checkIn).findByRole("checkbox", { name: 'Mark "Take vitamin D" as not done' }),
+    );
+    expect(await screen.findByText("0 of 1 done")).toBeInTheDocument();
+    expect(await doneOn(api, TUESDAY)).toEqual([false]);
+  });
+
+  it("shows each day's own done state in the agenda", async () => {
+    const { user, api } = await renderApp((s) => s.items.push(vitamins()));
+    const [item] = await api.listItems({ filter: "all" });
+    await api.setOccurrenceCompleted(item.id, "2026-11-17T20:00:00Z", true);
+    await goTo(user, "Agenda");
+
+    const tuesday = await screen.findByRole("list", { name: "Tuesday, November 17" });
+    expect(
+      within(tuesday).getByRole("button", { name: /^Take vitamin D\s*\(done\)$/ }),
+    ).toBeInTheDocument();
+
+    const days = screen.getByRole("group", { name: "Days of the week" });
+    await user.click(within(days).getByRole("button", { name: /Wednesday, November 18/ }));
+    const wednesday = await screen.findByRole("list", { name: "Wednesday, November 18" });
+    expect(within(wednesday).getByRole("button", { name: "Take vitamin D" })).toBeInTheDocument();
+  });
+
+  it("refuses to mark a single occurrence of a one-off reminder", async () => {
+    const { api } = await renderApp((s) => s.items.push(seedItem("Call the bank")));
+    const [item] = await api.listItems({ filter: "all" });
+    await expect(api.setOccurrenceCompleted(item.id, item.dueAt!, true)).rejects.toMatchObject({
+      code: "invalid_input",
+    });
+  });
+});
+
 describe("sync review", () => {
   it("shows both versions of a field and keeps the other device's", async () => {
     const { user, api } = await renderApp((s) => {
@@ -371,6 +472,38 @@ describe("sync review", () => {
     expect(within(mainNav()).getByRole("link", { name: "Sync review" })).toBeInTheDocument();
     const [item] = await api.listItems({ filter: "all" });
     expect(item.notes).toBe("Bring the insurance card and X-rays");
+  });
+
+  it("explains a conflict about one day of a repeating reminder", async () => {
+    const { user } = await renderApp((s) => {
+      s.conflicts.push({
+        conflict: {
+          id: 7,
+          recordType: "occurrence",
+          recordId: crypto.randomUUID(),
+          recordTitle: "Take vitamin D, Tue 17 Nov 2026",
+          fieldLabel: "Completion",
+          localValue: "Not done",
+          remoteValue: "Done",
+          resolvable: true,
+          kind: "field",
+          deletedOn: null,
+        },
+        apply: () => {},
+      });
+    });
+    await goTo(user, "Sync review");
+
+    const card = await screen.findByRole("article", { name: /Take vitamin D, Tue 17 Nov 2026/ });
+    expect(
+      within(card).getByText("One day of a repeating reminder · Completion"),
+    ).toBeInTheDocument();
+    expect(
+      within(card).getByText("The completion changed on both devices while offline."),
+    ).toBeInTheDocument();
+    const [local, remote] = within(card).getAllByRole("definition");
+    expect(local).toHaveTextContent("Not done");
+    expect(remote).toHaveTextContent("Done");
   });
 
   it("keeps this device's date when chosen", async () => {

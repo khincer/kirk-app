@@ -8,7 +8,7 @@ use super::dto::*;
 use super::error::ErrorCode;
 use super::seed::{DEFAULT_CATEGORIES, seed_default_categories};
 use super::service;
-use crate::core::domain::{ItemField, ItemFieldValue};
+use crate::core::domain::{ItemField, ItemFieldValue, OccurrenceField, OccurrenceState};
 use crate::core::hlc::Hlc;
 use crate::core::store::{RecordType, RemoteFieldValue, Store};
 
@@ -416,6 +416,190 @@ fn floating_occurrences_follow_the_current_zone() {
         service::next_occurrences(&store, &query, now()).unwrap(),
         ["2026-11-20T13:00:00Z"]
     );
+}
+
+// ----- per-occurrence completion -----
+
+fn daily(title: &str, date: &str, time: &str) -> ItemInput {
+    let mut draft = input(title, date, time);
+    draft.recurrence = Some(RecurrenceDto {
+        frequency: FrequencyDto::Daily,
+        until: None,
+    });
+    draft
+}
+
+/// `(at, completed)` of every occurrence from Nov 17 to Nov 19 (Madrid days).
+fn three_days(store: &Store) -> Vec<(String, bool)> {
+    let query = OccurrenceRangeQuery {
+        from: "2026-11-16T23:00:00Z".into(),
+        to: "2026-11-19T23:00:00Z".into(),
+        current_tz: MADRID.into(),
+    };
+    service::occurrences_in_range(store, &query, now())
+        .unwrap()
+        .into_iter()
+        .map(|o| (o.at, o.completed))
+        .collect()
+}
+
+fn set_occurrence(store: &mut Store, id: &str, at: &str, completed: bool) -> ItemDto {
+    service::set_occurrence_completed(store, id, at, completed, MADRID, now()).unwrap()
+}
+
+#[test]
+fn done_on_a_recurring_occurrence_marks_only_that_one() {
+    let mut store = store();
+    let pills = create(&mut store, &daily("Pills", "2026-11-01", "21:00"));
+    assert_eq!(pills.due_at.as_deref(), Some("2026-11-17T20:00:00Z"));
+
+    let updated = set_occurrence(&mut store, &pills.id, "2026-11-17T20:00:00Z", true);
+
+    // The series goes on; it is next due at the following occurrence.
+    assert!(!updated.completed);
+    assert_eq!(updated.due_at.as_deref(), Some("2026-11-18T20:00:00Z"));
+    assert_eq!(
+        three_days(&store),
+        [
+            ("2026-11-17T20:00:00Z".to_owned(), true),
+            ("2026-11-18T20:00:00Z".to_owned(), false),
+            ("2026-11-19T20:00:00Z".to_owned(), false),
+        ]
+    );
+    assert!(list(&store, ItemFilter::Today).is_empty());
+    assert_eq!(list(&store, ItemFilter::Upcoming), ["Pills"]);
+    assert!(list(&store, ItemFilter::Completed).is_empty());
+}
+
+#[test]
+fn undoing_reopens_the_occurrence() {
+    let mut store = store();
+    let pills = create(&mut store, &daily("Pills", "2026-11-01", "21:00"));
+    set_occurrence(&mut store, &pills.id, "2026-11-17T20:00:00Z", true);
+    let reopened = set_occurrence(&mut store, &pills.id, "2026-11-17T20:00:00Z", false);
+    assert_eq!(reopened.due_at.as_deref(), Some("2026-11-17T20:00:00Z"));
+    assert!(three_days(&store).iter().all(|(_, done)| !done));
+    assert_eq!(list(&store, ItemFilter::Today), ["Pills"]);
+}
+
+#[test]
+fn completing_a_later_occurrence_keeps_the_next_one_due() {
+    let mut store = store();
+    let pills = create(&mut store, &daily("Pills", "2026-11-01", "21:00"));
+    let updated = set_occurrence(&mut store, &pills.id, "2026-11-18T20:00:00Z", true);
+    assert_eq!(updated.due_at.as_deref(), Some("2026-11-17T20:00:00Z"));
+    let list = service::list_items(
+        &store,
+        &ListQuery {
+            filter: ItemFilter::All,
+            category_id: None,
+            current_tz: MADRID.into(),
+        },
+        now(),
+    )
+    .unwrap();
+    assert_eq!(list[0].due_at.as_deref(), Some("2026-11-17T20:00:00Z"));
+}
+
+#[test]
+fn one_off_items_report_their_own_completion_in_ranges() {
+    let mut store = store();
+    let call = create(&mut store, &input("Call", "2026-11-18", "09:00"));
+    service::set_completed(&mut store, &call.id, true, MADRID, now()).unwrap();
+    assert_eq!(
+        three_days(&store),
+        [("2026-11-18T08:00:00Z".to_owned(), true)]
+    );
+}
+
+#[test]
+fn occurrence_completion_needs_a_live_recurring_item_and_a_real_occurrence() {
+    let mut store = store();
+    let call = create(&mut store, &input("Call", "2026-11-18", "09:00"));
+    let pills = create(&mut store, &daily("Pills", "2026-11-01", "21:00"));
+    let attempt = |store: &mut Store, id: &str, at: &str| {
+        service::set_occurrence_completed(store, id, at, true, MADRID, now())
+            .unwrap_err()
+            .code
+    };
+    assert_eq!(
+        attempt(&mut store, &call.id, "2026-11-18T08:00:00Z"),
+        ErrorCode::InvalidInput
+    );
+    assert_eq!(
+        attempt(&mut store, &pills.id, "2026-11-17T20:30:00Z"),
+        ErrorCode::InvalidInput,
+        "not an occurrence instant"
+    );
+    assert_eq!(
+        attempt(&mut store, &pills.id, "yesterday"),
+        ErrorCode::InvalidInput
+    );
+    service::delete_item(&mut store, &pills.id).unwrap();
+    assert_eq!(
+        attempt(&mut store, &pills.id, "2026-11-17T20:00:00Z"),
+        ErrorCode::NotFound
+    );
+}
+
+#[test]
+fn deleting_a_recurring_item_tombstones_its_occurrences() {
+    let mut store = store();
+    let pills = create(&mut store, &daily("Pills", "2026-11-01", "21:00"));
+    set_occurrence(&mut store, &pills.id, "2026-11-17T20:00:00Z", true);
+    service::delete_item(&mut store, &pills.id).unwrap();
+    assert!(store.completed_occurrences().unwrap().is_empty());
+    assert!(three_days(&store).is_empty());
+}
+
+#[test]
+fn occurrence_conflicts_name_the_item_and_the_day() {
+    let mut store = store();
+    let pills = create(&mut store, &daily("Pills", "2026-11-01", "21:00"));
+    set_occurrence(&mut store, &pills.id, "2026-11-17T20:00:00Z", true);
+    let ids: Vec<i64> = store
+        .outbox_batch(100)
+        .unwrap()
+        .iter()
+        .map(|e| e.id)
+        .collect();
+    store.ack_outbox(&ids).unwrap();
+    // Undone here, marked done again on the other device.
+    set_occurrence(&mut store, &pills.id, "2026-11-17T20:00:00Z", false);
+    let item_id = uuid::Uuid::parse_str(&pills.id).unwrap();
+    let date = chrono::NaiveDate::from_ymd_opt(2026, 11, 17).unwrap();
+    store
+        .apply_remote(&[RemoteFieldValue {
+            record_type: RecordType::Occurrence,
+            record_id: OccurrenceState::id_for(item_id, date),
+            field: OccurrenceField::Completed.as_str().into(),
+            value: json!(true),
+            rev: remote_rev(1),
+            server_seq: 1,
+        }])
+        .unwrap();
+
+    let conflicts = service::list_conflicts(&store).unwrap();
+    assert_eq!(conflicts.len(), 1);
+    let c = &conflicts[0];
+    assert_eq!(c.record_type, RecordTypeDto::Occurrence);
+    assert_eq!(
+        c.record_id,
+        OccurrenceState::id_for(item_id, date).to_string()
+    );
+    assert_eq!(c.record_title, "Pills, Tue 17 Nov 2026");
+    assert_eq!(c.field_label, "Completion");
+    assert_eq!(c.local_value, "Not done");
+    assert_eq!(c.remote_value, "Done");
+    assert_eq!(c.kind, ConflictKindDto::Field);
+    assert!(c.resolvable);
+    assert_eq!(
+        serde_json::to_value(c).unwrap()["recordType"],
+        json!("occurrence")
+    );
+
+    service::resolve_conflict(&mut store, c.id, ConflictKeep::Remote).unwrap();
+    assert!(three_days(&store)[0].1, "the other device's Done is kept");
 }
 
 fn remote_rev(n: i64) -> Hlc {

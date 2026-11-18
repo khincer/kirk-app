@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::domain::{CategoryField, FieldRevs, Item, ItemField, ItemFieldValue};
+use super::domain::{CategoryField, FieldRevs, Item, ItemField, ItemFieldValue, OccurrenceField};
 use super::hlc::Hlc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +32,15 @@ pub struct CategoryFieldConflict {
     pub remote_value: serde_json::Value,
 }
 
+/// Same-field conflict on an occurrence state; values are the synced JSON
+/// encoding.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OccurrenceFieldConflict {
+    pub field: OccurrenceField,
+    pub local_value: serde_json::Value,
+    pub remote_value: serde_json::Value,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Conflict {
     /// The same field was changed on both sides to different values.
@@ -47,6 +56,15 @@ pub enum Conflict {
     CategoryDeleteVsEdit {
         deleted_side: Side,
         edited_fields: Vec<CategoryField>,
+    },
+    /// [`Conflict::Field`] for the done state of one occurrence.
+    OccurrenceField(OccurrenceFieldConflict),
+    /// [`Conflict::DeleteVsEdit`] for the done state of one occurrence (its
+    /// item was deleted on one device while the occurrence was marked on the
+    /// other).
+    OccurrenceDeleteVsEdit {
+        deleted_side: Side,
+        edited_fields: Vec<OccurrenceField>,
     },
 }
 
