@@ -222,6 +222,14 @@ CREATE TABLE notify_state (
     value TEXT NOT NULL
 );
 "#,
+    r#"
+-- Last GitHub results (device-only, never synced): one JSON snapshot of the
+-- repositories and review queue, shown while offline or rate limited.
+CREATE TABLE github_cache (
+    key   TEXT PRIMARY KEY NOT NULL,
+    value TEXT NOT NULL
+);
+"#,
 ];
 
 const STATE_NODE_ID: &str = "node_id";
@@ -232,6 +240,8 @@ const STATE_DEFAULTS_SEEDED: &str = "defaults_seeded";
 const STATE_LAST_SYNCED_AT: &str = "last_synced_at";
 /// Key in `notify_state`: Unix ms of the scheduler's last pass.
 const NOTIFY_LAST_RUN: &str = "last_run_ms";
+/// Key in `github_cache`: the last fetched snapshot.
+const GITHUB_SNAPSHOT: &str = "snapshot";
 
 pub struct Store {
     conn: Connection,
@@ -624,7 +634,8 @@ impl Store {
     }
 
     /// Deletes every record, pending change, conflict, base revision, all
-    /// sync state (cursor, owner, clock) and the notification log, then compacts the file so deleted
+    /// sync state (cursor, owner, clock), the notification log and the
+    /// GitHub cache, then compacts the file so deleted
     /// pages do not linger on disk. The device gets a new HLC node id.
     pub fn wipe_all(&mut self) -> StoreResult<()> {
         let node = Uuid::new_v4().to_string();
@@ -638,7 +649,8 @@ impl Store {
              DELETE FROM remote_staging;
              DELETE FROM sync_state;
              DELETE FROM notify_fired;
-             DELETE FROM notify_state;",
+             DELETE FROM notify_state;
+             DELETE FROM github_cache;",
         )?;
         put_state(&tx, STATE_NODE_ID, &node)?;
         tx.commit()?;
@@ -708,6 +720,34 @@ impl Store {
             params![NOTIFY_LAST_RUN, ran_at.timestamp_millis().to_string()],
         )?;
         tx.commit()?;
+        Ok(())
+    }
+
+    // ----- GitHub cache (local only, not synced) -----
+
+    /// The last GitHub snapshot (JSON owned by `crate::github`), if any.
+    pub fn github_cache(&self) -> StoreResult<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value FROM github_cache WHERE key = ?1",
+                [GITHUB_SNAPSHOT],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_github_cache(&mut self, snapshot: &str) -> StoreResult<()> {
+        self.conn.execute(
+            "INSERT INTO github_cache (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![GITHUB_SNAPSHOT, snapshot],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_github_cache(&mut self) -> StoreResult<()> {
+        self.conn.execute("DELETE FROM github_cache", [])?;
         Ok(())
     }
 
@@ -1491,5 +1531,30 @@ mod tests {
         store.wipe_all().unwrap();
         assert_eq!(store.notify_last_run().unwrap(), None);
         assert!(store.fired_since(at(0, 0)).unwrap().is_empty());
+    }
+
+    // ----- GitHub cache -----
+
+    #[test]
+    fn github_cache_round_trips_and_clears() {
+        let mut store = Store::open_in_memory().unwrap();
+        assert_eq!(store.github_cache().unwrap(), None);
+        store.set_github_cache(r#"{"repos":[1]}"#).unwrap();
+        store.set_github_cache(r#"{"repos":[2]}"#).unwrap();
+        assert_eq!(
+            store.github_cache().unwrap().as_deref(),
+            Some(r#"{"repos":[2]}"#)
+        );
+        store.clear_github_cache().unwrap();
+        assert_eq!(store.github_cache().unwrap(), None);
+    }
+
+    #[test]
+    fn github_cache_is_not_synced_and_is_wiped() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.set_github_cache("{}").unwrap();
+        assert_eq!(store.pending_outbox_count().unwrap(), 0);
+        store.wipe_all().unwrap();
+        assert_eq!(store.github_cache().unwrap(), None);
     }
 }

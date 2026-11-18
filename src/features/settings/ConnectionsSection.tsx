@@ -1,9 +1,31 @@
 import { settingsHref } from "../../app/routes";
 import { Icon } from "../../shared/ui/Icon";
+import type { GitHubStatus } from "../../shared/api/types";
 import { useAccount } from "../account/account";
+import { useGitHubStatus } from "../github/useGitHub";
+
+function githubText(status: GitHubStatus | null): string {
+  switch (status?.state) {
+    case undefined:
+      return "Checking the connection…";
+    case "not_configured":
+      return "GitHub is not configured in this build.";
+    case "connecting":
+      return "Connecting. Enter the code shown on the GitHub page.";
+    case "connected":
+      return status.login ? `Connected as ${status.login}.` : "Connected.";
+    case "error":
+      return status.login
+        ? `Connected as ${status.login}, but the last refresh failed.`
+        : "The last connection attempt failed.";
+    case "disconnected":
+      return "Not connected. Connect to see your repositories and review queue (read-only).";
+  }
+}
 
 export function ConnectionsSection() {
   const { session } = useAccount();
+  const github = useGitHubStatus();
   return (
     <section className="card" aria-labelledby="connections-heading">
       <div className="card-head">
@@ -18,7 +40,7 @@ export function ConnectionsSection() {
             <Icon name="github" />
             <div>
               <strong>GitHub</strong>
-              <p>Not connected. Read-only access to repositories and reviews is coming.</p>
+              <p>{githubText(github)}</p>
             </div>
           </div>
           <a className="secondary" href="#/github">

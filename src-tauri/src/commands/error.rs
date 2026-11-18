@@ -3,6 +3,7 @@
 use serde::Serialize;
 
 use crate::core::store::StoreError;
+use crate::github::GitHubError;
 use crate::sync::{SignOutError, SyncError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -115,6 +116,29 @@ impl From<SyncError> for CommandError {
             other => other.to_string(),
         };
         Self::new(code, message)
+    }
+}
+
+impl From<GitHubError> for CommandError {
+    fn from(err: GitHubError) -> Self {
+        let err = match err {
+            GitHubError::Store(store) => return store.into(),
+            other => other,
+        };
+        let code = match &err {
+            GitHubError::Store(_) => ErrorCode::Storage,
+            GitHubError::NotConfigured => ErrorCode::NotConfigured,
+            GitHubError::NotConnected => ErrorCode::NotSignedIn,
+            GitHubError::Network(_) => ErrorCode::Offline,
+            GitHubError::Unauthorized | GitHubError::Reauthorize | GitHubError::DeviceFlow(_) => {
+                ErrorCode::Auth
+            }
+            GitHubError::RateLimited { .. }
+            | GitHubError::Http { .. }
+            | GitHubError::Protocol(_) => ErrorCode::Server,
+            GitHubError::Secrets(_) | GitHubError::StoreUnavailable => ErrorCode::Storage,
+        };
+        Self::new(code, err.to_string())
     }
 }
 
