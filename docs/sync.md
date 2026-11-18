@@ -14,14 +14,18 @@ One row per `(user_id, record_type, record_id, field)`:
 | `rev`        | HLC revision, encoded so text order equals clock order         |
 | `server_seq` | value of one global sequence, renewed on every accepted write  |
 
-- Row Level Security: a user reads, inserts and updates only rows where
-  `user_id = auth.uid()`. There is no delete: deletions are a `deleted` field
-  (tombstone).
-- `anon` has no access. `authenticated` gets `select`, column-limited
-  `insert`/`update`, and `execute` on `push_changes`. `user_id` defaults to
-  `auth.uid()`; `server_seq` and `updated_at` are set by the server.
+- Row Level Security: a user reads only rows where `user_id = auth.uid()`.
+  There is no delete: deletions are a `deleted` field (tombstone).
+- `anon` has no access. `authenticated` gets `select` on the table and
+  `execute` on `push_changes`, nothing else. Clients cannot insert or update
+  rows directly, so the compare-and-set rules below cannot be bypassed.
+- Writes: `public.push_changes` (SECURITY INVOKER, the exposed RPC) delegates
+  to `private.push_changes_impl` (SECURITY DEFINER, in the unexposed `private`
+  schema). The definer function scopes every statement to `auth.uid()`;
+  `server_seq` and `updated_at` are set by the server.
 
-Migration: `supabase/migrations/*_sync_schema.sql`.
+Migrations: `supabase/migrations/*_sync_schema.sql`,
+`supabase/migrations/*_close_direct_write_bypass.sql`.
 SQL tests: `supabase/tests/sync_schema.test.sql` (`supabase test db`).
 
 ## Push: compare-and-set per field

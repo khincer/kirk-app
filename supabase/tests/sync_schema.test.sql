@@ -3,7 +3,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(22);
+select plan(26);
 
 -- ---------------------------------------------------------------------------
 -- Fixtures (as postgres)
@@ -99,6 +99,19 @@ select throws_ok(
   $$ delete from public.field_values $$,
   '42501', null, 'clients cannot hard-delete rows');
 
+select throws_ok(
+  $$ update public.field_values set value = '"bypass"', rev = 'zzz' $$,
+  '42501', null, 'clients cannot update their own rows outside push_changes');
+
+select throws_ok(
+  $$ insert into public.field_values (record_type, record_id, field, value, rev)
+     values ('item', gen_random_uuid(), 'title', '"bypass"', 'zzz') $$,
+  '42501', null, 'clients cannot insert their own rows outside push_changes');
+
+select throws_ok(
+  $$ select nextval('public.field_values_server_seq') $$,
+  '42501', null, 'clients cannot draw from the server_seq sequence');
+
 -- ---------------------------------------------------------------------------
 -- User B: isolation
 -- ---------------------------------------------------------------------------
@@ -118,8 +131,10 @@ select is(
   jsonb_array_length(public.push_changes(pg_temp.change('b2', 'r2', '"hijack"'))->'rejected'),
   1, 'user B cannot CAS against user A revision');
 
-update public.field_values set value = '"hijack"'
-  where user_id = '11111111-1111-4111-8111-111111111111';
+select throws_ok(
+  $$ update public.field_values set value = '"hijack"'
+     where user_id = '11111111-1111-4111-8111-111111111111' $$,
+  '42501', null, 'user B cannot update user A rows directly');
 
 select throws_ok(
   $$ insert into public.field_values (user_id, record_type, record_id, field, value, rev)
