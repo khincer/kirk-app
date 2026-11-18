@@ -178,8 +178,9 @@ not create its own copies.
   any change is still pending; nothing is wiped. `sign_out("discard")` wipes
   right away.
 - Wiping (`Store::wipe_all`) deletes items, categories, outbox, base
-  revisions, conflicts, staging and all sync state (cursor, owner, clock),
-  then `VACUUM`s the file. The stored session is removed too.
+  revisions, conflicts, staging, all sync state (cursor, owner, clock) and
+  the local reminder log (see `notifications.md`), then `VACUUM`s the file.
+  The stored session is removed too.
 - The store records its owner (`owner_user_id`). If a different user signs in
   on a device that still holds another user's data, it is wiped first.
 

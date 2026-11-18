@@ -11,6 +11,7 @@ import { PageHeading } from "../../shared/ui/PageHeading";
 import { StateMessage } from "../../shared/ui/StateMessage";
 import { Timeline } from "../../shared/ui/Timeline";
 import { occurrencesOn, timelineEntries } from "../agenda/dayPlan";
+import { RemindersPausedNotice } from "../notifications/RemindersPausedNotice";
 import { useReminderActions } from "../reminders/useReminderActions";
 
 function greeting(hour: number): string {
@@ -49,17 +50,20 @@ export function OverviewPage() {
   const open = (item: Item) => openEditor({ itemId: item.id });
 
   const heading = (
-    <PageHeading
-      eyebrow={formatDate(today, { weekday: "long", month: "long", day: "numeric", year: "numeric" })}
-      title={greeting(hour)}
-      lead="A little clarity for everything on your mind."
-      action={
-        <button type="button" className="primary" onClick={() => openEditor({ itemId: null })}>
-          <Icon name="plus" />
-          New reminder
-        </button>
-      }
-    />
+    <>
+      <PageHeading
+        eyebrow={formatDate(today, { weekday: "long", month: "long", day: "numeric", year: "numeric" })}
+        title={greeting(hour)}
+        lead="A little clarity for everything on your mind."
+        action={
+          <button type="button" className="primary" onClick={() => openEditor({ itemId: null })}>
+            <Icon name="plus" />
+            New reminder
+          </button>
+        }
+      />
+      <RemindersPausedNotice />
+    </>
   );
 
   if (data.status === "error") {

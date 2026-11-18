@@ -35,6 +35,8 @@ pub enum ErrorCode {
     NotSignedIn,
     /// Sign-out with "sync first" left changes unsynced; nothing was wiped.
     SyncIncomplete,
+    /// The operating system refused the request (e.g. start at login).
+    Platform,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

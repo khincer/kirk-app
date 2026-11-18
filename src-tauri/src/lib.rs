@@ -1,5 +1,8 @@
 pub mod commands;
 pub mod core;
+#[cfg(desktop)]
+pub mod desktop;
+pub mod notify;
 pub mod sync;
 
 use std::sync::{Arc, Mutex};
@@ -8,9 +11,10 @@ use tauri::{Emitter, Manager};
 
 use crate::commands::{AppState, seed_default_categories};
 use crate::core::store::Store;
+use crate::notify::{Policy, Scheduler, SchedulerConfig, SystemZone};
 use crate::sync::{
     AuthClient, Cadence, LiveSync, LiveSyncConfig, SessionManager, SupabaseConfig,
-    SupabaseTransport, SyncEngine, SystemClock, TokenTransport, secrets,
+    SupabaseTransport, SyncEngine, SyncState, SystemClock, TokenTransport, secrets,
 };
 
 /// File name of the local database inside the app data directory.
@@ -19,11 +23,31 @@ const DB_FILE: &str = "organizer.db";
 /// Tauri event carrying [`sync::SyncStatus`].
 pub const SYNC_STATUS_EVENT: &str = "sync-status";
 
+/// Tauri event carrying [`notify::NotificationStatus`].
+pub const NOTIFICATION_STATUS_EVENT: &str = "notification-status";
+
+/// The reminder scheduler, showing notifications through the Tauri plugin.
+fn scheduler(store: Arc<Mutex<Store>>, app: &tauri::AppHandle) -> Arc<Scheduler> {
+    let emitter = app.clone();
+    Scheduler::new(SchedulerConfig {
+        store,
+        notifier: Arc::new(notify::desktop::TauriNotifier::new(app.clone())),
+        zone: Arc::new(SystemZone),
+        clock: Arc::new(SystemClock),
+        policy: Policy::default(),
+        max_sleep: SchedulerConfig::DEFAULT_MAX_SLEEP,
+        on_status: Box::new(move |status| {
+            let _ = emitter.emit(NOTIFICATION_STATUS_EVENT, status);
+        }),
+    })
+}
+
 /// Wires the live sync to Supabase, or returns `None` when this build has
 /// no Supabase URL/key (the UI then shows "Sync is not configured").
 fn live_sync(
     store: Arc<Mutex<Store>>,
     app: tauri::AppHandle,
+    reminders: Arc<Scheduler>,
 ) -> Result<Option<Arc<LiveSync>>, sync::SyncError> {
     let Some(config) = SupabaseConfig::from_env() else {
         return Ok(None);
@@ -50,6 +74,11 @@ fn live_sync(
         engine: SyncEngine::default(),
         seed: seed_default_categories,
         on_status: Box::new(move |status| {
+            // A finished round may have applied remote changes, and a
+            // sign-out wipes the store: let the scheduler recompute.
+            if status.state != SyncState::Syncing {
+                reminders.wake();
+            }
             let _ = app.emit(SYNC_STATUS_EVENT, status);
         }),
     })))
@@ -57,8 +86,23 @@ fn live_sync(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Single instance must be the first plugin: a second launch only
+    // focuses the running window.
+    #[cfg(desktop)]
+    let builder = builder
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            desktop::show_main(app)
+        }))
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .arg(desktop::AUTOSTART_ARG)
+                .build(),
+        )
+        .on_window_event(desktop::on_window_event);
+    builder
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -67,7 +111,8 @@ pub fn run() {
             // (see `LiveSyncConfig::seed`), not here, so a second device does
             // not race the first one with its own copies.
             let store = Arc::new(Mutex::new(Store::open(dir.join(DB_FILE), None)?));
-            let sync = live_sync(store.clone(), app.handle().clone())?;
+            let reminders = scheduler(store.clone(), app.handle());
+            let sync = live_sync(store.clone(), app.handle().clone(), reminders.clone())?;
             if let Some(sync) = &sync {
                 // Loads the stored session (no network) and schedules the
                 // first round; the worker refreshes the token if needed.
@@ -76,7 +121,18 @@ pub fn run() {
                 }
                 sync.spawn_worker();
             }
-            app.manage(AppState::new(store, sync));
+            // Its first pass shows reminders missed while the app was closed.
+            if let Err(err) = reminders.spawn_worker() {
+                eprintln!("could not start the reminder scheduler: {err}");
+            }
+            app.manage(AppState::new(store, sync).with_scheduler(reminders));
+            #[cfg(desktop)]
+            {
+                desktop::install_tray(app)?;
+                if !desktop::launched_at_login() {
+                    desktop::show_main(app.handle());
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -100,6 +156,11 @@ pub fn run() {
             commands::account::sign_out_preview,
             commands::account::sign_out,
             commands::account::sync_now,
+            commands::notifications::get_notification_status,
+            #[cfg(desktop)]
+            commands::notifications::autostart::get_autostart,
+            #[cfg(desktop)]
+            commands::notifications::autostart::set_autostart,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

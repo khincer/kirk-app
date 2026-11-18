@@ -2,11 +2,13 @@
 //!
 //! Each command locks the managed store and delegates to [`service`], which
 //! holds the logic and is unit-tested without a Tauri runtime. Commands that
-//! change data notify the sync worker afterwards, with the lock released.
+//! change data notify the sync worker and the reminder scheduler afterwards,
+//! with the lock released.
 
 pub mod account;
 pub mod dto;
 pub mod error;
+pub mod notifications;
 pub mod seed;
 pub mod service;
 
@@ -19,22 +21,33 @@ use chrono::Utc;
 use tauri::State;
 
 use crate::core::store::Store;
+use crate::notify::Scheduler;
 use crate::sync::LiveSync;
 use dto::*;
 use error::{CommandError, CommandResult};
 
 pub use seed::seed_default_categories;
 
-/// Managed state: the single local store and, when Supabase is configured,
-/// the live sync that shares it.
+/// Managed state: the single local store, the live sync that shares it
+/// (when Supabase is configured) and the reminder scheduler.
 pub struct AppState {
     store: Arc<Mutex<Store>>,
     sync: Option<Arc<LiveSync>>,
+    notify: Option<Arc<Scheduler>>,
 }
 
 impl AppState {
     pub fn new(store: Arc<Mutex<Store>>, sync: Option<Arc<LiveSync>>) -> Self {
-        Self { store, sync }
+        Self {
+            store,
+            sync,
+            notify: None,
+        }
+    }
+
+    pub fn with_scheduler(mut self, scheduler: Arc<Scheduler>) -> Self {
+        self.notify = Some(scheduler);
+        self
     }
 
     fn lock(&self) -> CommandResult<MutexGuard<'_, Store>> {
@@ -43,11 +56,15 @@ impl AppState {
             .map_err(|_| CommandError::storage("the local store is unavailable"))
     }
 
-    /// Runs a mutation, then schedules a sync (after the lock is released).
+    /// Runs a mutation, then (with the lock released) schedules a sync and
+    /// lets the reminder scheduler recompute what is due.
     fn mutate<T>(&self, f: impl FnOnce(&mut Store) -> CommandResult<T>) -> CommandResult<T> {
         let result = f(&mut *self.lock()?)?;
         if let Some(sync) = &self.sync {
             sync.local_edit();
+        }
+        if let Some(notify) = &self.notify {
+            notify.wake();
         }
         Ok(result)
     }

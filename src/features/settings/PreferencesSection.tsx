@@ -1,32 +1,20 @@
-import { useState } from "react";
 import { useEnv } from "../../app/env";
-import type { Preferences } from "../../shared/preferences/preferences";
-import { Switch } from "../../shared/ui/Switch";
 import { useToast } from "../../shared/ui/Toast";
+import { describeReminders } from "../notifications/reminderText";
+import { RemindersSettings } from "../notifications/RemindersSettings";
+import { useAutostart } from "../notifications/useAutostart";
+import { useNotificationStatus } from "../notifications/useNotificationStatus";
 
-const SETTINGS: { key: keyof Preferences; title: string; description: string }[] = [
-  {
-    key: "nativeNotifications",
-    title: "Native notifications",
-    description: "Show reminders on this device, even offline.",
-  },
-  {
-    key: "windowsBackground",
-    title: "Windows background delivery",
-    description: "Keep daymark running in the tray so alerts arrive on time.",
-  },
-];
-
+/** Container for the reminder status and the "start at login" setting. */
 export function PreferencesSection() {
-  const { preferences } = useEnv();
+  const { zone, now } = useEnv();
   const toast = useToast();
-  const [values, setValues] = useState(() => preferences.load());
+  const status = useNotificationStatus();
+  const autostart = useAutostart();
+  const summary = status ? describeReminders(status, now(), zone()) : null;
 
-  function set(key: keyof Preferences, title: string, on: boolean) {
-    const next = { ...values, [key]: on };
-    setValues(next);
-    preferences.save(next);
-    toast(`${title} turned ${on ? "on" : "off"}`);
+  async function setAutostart(on: boolean) {
+    if (await autostart.set(on)) toast(`Start at login turned ${on ? "on" : "off"}`);
   }
 
   return (
@@ -34,29 +22,19 @@ export function PreferencesSection() {
       <div className="card-head">
         <div>
           <h2 id="prefs-heading">Reminders and notifications</h2>
-          <p>Choose how daymark keeps you in the loop.</p>
+          <p>Reminders are shown on this device, even offline.</p>
         </div>
       </div>
-      <ul className="settings-list">
-        {SETTINGS.map((s) => (
-          <li key={s.key} className="setting">
-            <div>
-              <strong id={`pref-${s.key}`}>{s.title}</strong>
-              <p id={`pref-${s.key}-desc`}>
-                {s.description} <span className="pill tone-gray">Coming soon</span>
-              </p>
-            </div>
-            <Switch
-              checked={values[s.key]}
-              onChange={(on) => set(s.key, s.title, on)}
-              labelledBy={`pref-${s.key}`}
-              describedBy={`pref-${s.key}-desc`}
-            />
-          </li>
-        ))}
-      </ul>
+      <RemindersSettings
+        status={status}
+        summary={summary}
+        autostart={autostart.enabled}
+        autostartError={autostart.error}
+        onAutostartChange={(on) => void setAutostart(on)}
+      />
       <p className="hint section-note">
-        These choices are saved on this device. Delivering alerts is not wired up yet.
+        Reminders fire while daymark runs. Closing the window keeps it in the tray; choose Quit from
+        the tray icon to stop it.
       </p>
     </section>
   );

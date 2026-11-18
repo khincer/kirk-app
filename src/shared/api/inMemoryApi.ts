@@ -20,6 +20,8 @@ import {
   type Session,
   type SignOutMode,
   type SyncStatus,
+  type NotificationState,
+  type NotificationStatus,
 } from "./types";
 import {
   addDays,
@@ -57,6 +59,12 @@ export interface InMemoryOptions {
   network?: { online: boolean };
   /** Simulated sync this long after a change; `null` turns it off. Default 2000 ms. */
   autoSyncMs?: number | null;
+  /**
+   * Simulated reminder scheduler: its state (default `running`) and the
+   * "start at login" setting (default off). `nextAt` is computed from the
+   * items and published after every change, like the Rust scheduler does.
+   */
+  reminders?: { state?: NotificationState; autostart?: boolean };
 }
 
 /** Minimum password length the simulated sign-in accepts. */
@@ -160,8 +168,29 @@ export function createInMemoryApi(options: InMemoryOptions = {}): OrganizerApi {
     listeners.forEach((listener) => listener(snapshot));
   }
 
+  // ----- simulated reminder scheduler -----
+  const reminderState: NotificationState = options.reminders?.state ?? "running";
+  let autostart = options.reminders?.autostart ?? false;
+  const reminderListeners = new Set<(status: NotificationStatus) => void>();
+
+  function reminderStatus(): NotificationStatus {
+    const nextAt =
+      state.items
+        .filter((i) => !i.deleted && !i.completed)
+        .map((i) => nextOccurrence(i, nowIso(), zone()))
+        .filter((at): at is string => at !== null)
+        .sort()[0] ?? null;
+    return { state: reminderState, nextAt };
+  }
+
+  function publishReminders() {
+    const snapshot = reminderStatus();
+    reminderListeners.forEach((listener) => listener(snapshot));
+  }
+
   /** Records a local change, like the outbox does, and schedules a sync. */
   function touched(id: string) {
+    publishReminders();
     if (!email) return;
     pending.add(id);
     publish({});
@@ -436,6 +465,24 @@ export function createInMemoryApi(options: InMemoryOptions = {}): OrganizerApi {
     onSyncStatus(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+
+    async getNotificationStatus() {
+      return reminderStatus();
+    },
+
+    onNotificationStatus(listener) {
+      reminderListeners.add(listener);
+      return () => reminderListeners.delete(listener);
+    },
+
+    async getAutostart() {
+      return autostart;
+    },
+
+    async setAutostart(enabled) {
+      autostart = enabled;
+      return autostart;
     },
   };
   return api;
