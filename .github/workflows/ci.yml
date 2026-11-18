@@ -67,6 +67,14 @@ jobs:
       - uses: supabase/setup-cli@v1
         with:
           version: 2.118.0
+      # The local ports (547xx) sit inside Linux's ephemeral range, so on a
+      # busy runner another socket can already hold one ("address already in
+      # use"). CI moves them to 254xx, outside that range; local setups keep
+      # config.toml as is. Tests read the URL from `supabase status`.
+      - name: Use CI-only Supabase ports
+        run: |
+          sed -i -E 's/^(\s*(shadow_)?port\s*=\s*)547/\1254/' supabase/config.toml
+          grep -nE '^\s*(shadow_)?port\s*=' supabase/config.toml
       - run: supabase start
       - name: SQL tests (RLS, compare-and-set)
         run: supabase test db
