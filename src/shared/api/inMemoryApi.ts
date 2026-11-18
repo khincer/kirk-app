@@ -65,6 +65,8 @@ export interface InMemoryOptions {
    * items and published after every change, like the Rust scheduler does.
    */
   reminders?: { state?: NotificationState; autostart?: boolean };
+  /** Simulates a project with email confirmation: new accounts must confirm before signing in. */
+  emailConfirmation?: boolean;
 }
 
 /** Minimum password length the simulated sign-in accepts. */
@@ -146,6 +148,8 @@ export function createInMemoryApi(options: InMemoryOptions = {}): OrganizerApi {
   /** Account whose data the state holds (survives a session that expired). */
   let owner: string | null = email;
   const accounts = new Set<string>(email ? [email] : []);
+  /** Accounts created on a project with email confirmation, not confirmed yet. */
+  const unconfirmed = new Set<string>();
   const pending = new Set<string>();
   const listeners = new Set<(status: SyncStatus) => void>();
   let autoSync: ReturnType<typeof setTimeout> | undefined;
@@ -241,6 +245,14 @@ export function createInMemoryApi(options: InMemoryOptions = {}): OrganizerApi {
     if (password.length < SAMPLE_PASSWORD_MIN) {
       if (create) throw new ApiError("weak_password", "Password should be at least 8 characters.");
       throw new ApiError("invalid_credentials", "Invalid login credentials");
+    }
+    if (create && options.emailConfirmation) {
+      accounts.add(normalized);
+      unconfirmed.add(normalized);
+      throw new ApiError("email_not_confirmed", "confirm your email address, then sign in");
+    }
+    if (unconfirmed.has(normalized)) {
+      throw new ApiError("email_not_confirmed", "Email not confirmed");
     }
     accounts.add(normalized);
     // Per-user isolation: another account's data never stays on the device.

@@ -24,6 +24,10 @@ pub enum ErrorCode {
     AccountExists,
     /// The password does not meet the server's rules.
     WeakPassword,
+    /// The account exists but its email address is not confirmed yet
+    /// (after sign-up on a project with email confirmation, or signing in
+    /// before clicking the link).
+    EmailNotConfirmed,
     /// Any other rejection by the auth server.
     Auth,
     /// The server could not be reached.
@@ -93,6 +97,7 @@ impl From<SyncError> for CommandError {
                 Some("invalid_credentials" | "invalid_grant") => ErrorCode::InvalidCredentials,
                 Some("user_already_exists" | "email_exists") => ErrorCode::AccountExists,
                 Some("weak_password") => ErrorCode::WeakPassword,
+                Some("email_not_confirmed") => ErrorCode::EmailNotConfirmed,
                 Some("validation_failed" | "email_address_invalid") => ErrorCode::InvalidInput,
                 None if *status == 400 => ErrorCode::InvalidCredentials,
                 _ => ErrorCode::Auth,
@@ -162,6 +167,10 @@ mod tests {
             ErrorCode::WeakPassword
         );
         assert_eq!(code(auth(403, Some("signup_disabled"))), ErrorCode::Auth);
+        assert_eq!(
+            code(auth(400, Some("email_not_confirmed"))),
+            ErrorCode::EmailNotConfirmed
+        );
         assert_eq!(
             code(SyncError::Server {
                 status: 503,

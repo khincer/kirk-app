@@ -191,10 +191,13 @@ not create its own copies.
 
 ## Configuration
 
-The Supabase URL and the publishable (anon) key come from
-`KIRK_SUPABASE_URL` and `KIRK_SUPABASE_ANON_KEY`: compiled in at build time
-(`option_env!`), overridden by the same variables at run time. Without them
-the app shows "Sync is not configured". See `.env.example`.
+The Supabase URL and the publishable key come from `KIRK_SUPABASE_URL` and
+`KIRK_SUPABASE_PUBLISHABLE_KEY` (the legacy `KIRK_SUPABASE_ANON_KEY` is still
+accepted). Order: process environment, then (debug builds only) the
+repository's `.env`, then the values compiled in (`option_env!`). From `.env`
+only these three variables are read; anything else, such as a secret key, is
+ignored. Without a URL and a key the app shows "Sync is not configured". See
+`.env.example`.
 
 ### Running against the local stack
 

@@ -99,6 +99,7 @@ export type ErrorCode =
   | "invalid_credentials"
   | "account_exists"
   | "weak_password"
+  | "email_not_confirmed"
   | "auth"
   | "offline"
   | "server"

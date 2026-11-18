@@ -27,6 +27,13 @@ function errorText(err: unknown, mode: Mode): FormError {
       return { text: "That email and password don't match an account." };
     case "account_exists":
       return { text: "There's already an account with this email.", offerSignIn: true };
+    case "email_not_confirmed":
+      return mode === "sign-up"
+        ? {
+            text: "Account created. Check your inbox and confirm your email address, then sign in.",
+            offerSignIn: true,
+          }
+        : { text: "Confirm your email first: open the link we sent to your inbox, then sign in." };
     case "weak_password":
       return { text: `Choose a stronger password. ${err.message}` };
     case "offline":
