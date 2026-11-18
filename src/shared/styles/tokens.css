@@ -1,0 +1,65 @@
+/*
+  Design tokens. Direction: Soft UI as loose inspiration (card-based, soft
+  surfaces), read as a calm personal tool: ENERGY 1 / RHYTHM 2 / MOTION 1.
+  - Warm paper neutrals instead of pure white/grey: soft surfaces that feel
+    personal rather than corporate.
+  - One accent (deep green) for the primary action, focus and the current
+    nav item only. Terracotta is reserved for real overdue/destructive state.
+  - System font stack: the app runs offline inside a native shell, so it uses
+    the platform's own UI face and downloads nothing.
+*/
+:root {
+  color-scheme: light dark;
+
+  --bg: #f2efe8;
+  --surface: #fbfaf6;
+  --surface-sunken: #e9e5dc;
+  --ink: #1e2320;
+  --ink-muted: #565d58;
+  --line: #d6d1c6;
+  --accent: #1c6a56;
+  --accent-ink: #ffffff;
+  --accent-soft: #d9eae3;
+  --danger: #a13b27;
+  --danger-ink: #ffffff;
+  --danger-soft: #f6e2db;
+  --focus: #1c6a56;
+  --shadow-raised: 0 18px 48px rgb(40 34 20 / 0.18);
+
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.25rem;
+  --text-xl: 1.75rem;
+
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+
+  --radius-control: 8px;
+  --radius-card: 16px;
+  --tap: 44px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #151816;
+    --surface: #1e2220;
+    --surface-sunken: #111412;
+    --ink: #ecebe5;
+    --ink-muted: #a8ada8;
+    --line: #353b37;
+    --accent: #7fcbb0;
+    --accent-ink: #0d1f18;
+    --accent-soft: #223a31;
+    --danger: #f19a84;
+    --danger-ink: #2a0e08;
+    --danger-soft: #3b2520;
+    --focus: #7fcbb0;
+    --shadow-raised: 0 18px 48px rgb(0 0 0 / 0.55);
+  }
+}
