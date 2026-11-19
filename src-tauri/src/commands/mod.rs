@@ -8,6 +8,7 @@
 pub mod account;
 pub mod dto;
 pub mod error;
+pub mod github;
 pub mod notifications;
 pub mod seed;
 pub mod service;
@@ -21,6 +22,7 @@ use chrono::Utc;
 use tauri::State;
 
 use crate::core::store::Store;
+use crate::github::GitHubService;
 use crate::notify::Scheduler;
 use crate::sync::LiveSync;
 use dto::*;
@@ -29,11 +31,12 @@ use error::{CommandError, CommandResult};
 pub use seed::seed_default_categories;
 
 /// Managed state: the single local store, the live sync that shares it
-/// (when Supabase is configured) and the reminder scheduler.
+/// (when Supabase is configured), the reminder scheduler and GitHub.
 pub struct AppState {
     store: Arc<Mutex<Store>>,
     sync: Option<Arc<LiveSync>>,
     notify: Option<Arc<Scheduler>>,
+    github: Option<Arc<GitHubService>>,
 }
 
 impl AppState {
@@ -42,7 +45,13 @@ impl AppState {
             store,
             sync,
             notify: None,
+            github: None,
         }
+    }
+
+    pub fn with_github(mut self, github: Arc<GitHubService>) -> Self {
+        self.github = Some(github);
+        self
     }
 
     pub fn with_scheduler(mut self, scheduler: Arc<Scheduler>) -> Self {

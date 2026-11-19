@@ -30,6 +30,8 @@ pub use config::SupabaseConfig;
 pub use engine::{StoreAccess, SyncEngine, SyncReport};
 pub use live::{LiveSync, LiveSyncConfig, SignOutError, SignOutMode, SyncState, SyncStatus};
 pub use schedule::{Cadence, RoundOutcome, Schedule};
+#[cfg(windows)]
+pub use secrets::KeyringBlob;
 pub use secrets::{MemorySecretStore, SecretError, SecretStore, StoredSession};
 pub use session::{Identity, Restore, SessionManager};
 pub use supabase::SupabaseTransport;

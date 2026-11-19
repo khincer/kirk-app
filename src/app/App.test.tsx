@@ -483,8 +483,8 @@ describe("github", () => {
     await goTo(user, "GitHub");
 
     expect(await screen.findByText("Not connected")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Connect GitHub" })).toBeDisabled();
-    expect(screen.getByText(/repositories will show up here/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Connect GitHub" })).toBeEnabled();
+    expect(screen.queryByRole("region", { name: "Your repositories" })).not.toBeInTheDocument();
     expect(screen.queryByText(/Reviewed this week/)).not.toBeInTheDocument();
   });
 });

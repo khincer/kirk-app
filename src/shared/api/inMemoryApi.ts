@@ -22,6 +22,10 @@ import {
   type SyncStatus,
   type NotificationState,
   type NotificationStatus,
+  type GitHubData,
+  type GitHubPullRequest,
+  type GitHubRepo,
+  type GitHubStatus,
 } from "./types";
 import {
   addDays,
@@ -67,7 +71,27 @@ export interface InMemoryOptions {
   reminders?: { state?: NotificationState; autostart?: boolean };
   /** Simulates a project with email confirmation: new accounts must confirm before signing in. */
   emailConfirmation?: boolean;
+  /**
+   * Simulated GitHub. `configured` (default true) mirrors a build with a
+   * GitHub App client id; `connected` starts connected with sample data.
+   * After connecting, the sample code counts as entered `authorizeAfterMs`
+   * later (default 4000 ms); `null` waits for `simulateGitHubAuthorized()`.
+   * Refreshing while `network.online` is false keeps the data and marks it stale.
+   */
+  github?: { configured?: boolean; connected?: boolean; authorizeAfterMs?: number | null };
+  /** Opens external links; defaults to a new browser tab. */
+  openUrl?: (url: string) => void;
 }
+
+/** The in-memory adapter plus hooks for driving its simulations. */
+export type InMemoryApi = OrganizerApi & {
+  /** Completes a pending simulated GitHub sign-in as if the code was entered. */
+  simulateGitHubAuthorized(): void;
+};
+
+/** The code the simulated GitHub sign-in shows. */
+export const SAMPLE_GITHUB_CODE = "WDJB-MJHT";
+export const SAMPLE_GITHUB_LOGIN = "you-on-github";
 
 /** Minimum password length the simulated sign-in accepts. */
 export const SAMPLE_PASSWORD_MIN = 8;
@@ -130,7 +154,7 @@ function isTime(s: string): boolean {
   return !!match && Number(match[1]) < 24 && Number(match[2]) < 60;
 }
 
-export function createInMemoryApi(options: InMemoryOptions = {}): OrganizerApi {
+export function createInMemoryApi(options: InMemoryOptions = {}): InMemoryApi {
   const now = options.now ?? (() => new Date());
   const zone = options.currentZone ?? (() => Intl.DateTimeFormat().resolvedOptions().timeZone);
   const state: InMemoryState = options.seed
@@ -341,6 +365,69 @@ export function createInMemoryApi(options: InMemoryOptions = {}): OrganizerApi {
     }
   }
 
+  // ----- simulated GitHub -----
+  const githubConfigured = options.github?.configured ?? true;
+  const authorizeAfterMs =
+    options.github?.authorizeAfterMs === undefined ? 4000 : options.github.authorizeAfterMs;
+  const openUrl =
+    options.openUrl ??
+    ((url: string) => {
+      window.open(url, "_blank", "noopener,noreferrer");
+    });
+  const githubListeners = new Set<(status: GitHubStatus) => void>();
+  const emptyGitHub = (): GitHubData => ({ repos: [], reviewQueue: [], fetchedAt: null, stale: false });
+  let githubData = emptyGitHub();
+  let githubStatus: GitHubStatus = {
+    state: githubConfigured ? "disconnected" : "not_configured",
+    stale: false,
+  };
+  let authorizeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function publishGitHub(next: GitHubStatus) {
+    githubStatus = next;
+    const snapshot = { ...next };
+    githubListeners.forEach((listener) => listener(snapshot));
+  }
+
+  function githubSnapshot(): GitHubData {
+    return { ...githubData, stale: githubStatus.stale };
+  }
+
+  function fetchGitHub(): GitHubData {
+    if (!network.online) {
+      publishGitHub({
+        ...githubStatus,
+        state: "connected",
+        stale: true,
+        message: "You're offline. Showing the last saved results.",
+      });
+      return githubSnapshot();
+    }
+    const fetchedAt = isoSeconds(now());
+    githubData = {
+      repos: sampleRepos(now()),
+      reviewQueue: samplePullRequests(now()),
+      fetchedAt,
+      stale: false,
+    };
+    publishGitHub({ state: "connected", login: SAMPLE_GITHUB_LOGIN, lastUpdatedAt: fetchedAt, stale: false });
+    return githubSnapshot();
+  }
+
+  function authorizeGitHub() {
+    if (githubStatus.state !== "connecting") return;
+    clearTimeout(authorizeTimer);
+    fetchGitHub();
+  }
+
+  function forgetGitHub() {
+    clearTimeout(authorizeTimer);
+    githubData = emptyGitHub();
+    publishGitHub({ state: githubConfigured ? "disconnected" : "not_configured", stale: false });
+  }
+
+  if (githubConfigured && options.github?.connected) fetchGitHub();
+
   const api: OrganizerApi = {
     async listItems({ filter, categoryId }: ListQuery) {
       return state.items
@@ -464,6 +551,8 @@ export function createInMemoryApi(options: InMemoryOptions = {}): OrganizerApi {
       }
       clearTimeout(autoSync);
       wipe();
+      // Sign-out also forgets GitHub: its token and cached results.
+      forgetGitHub();
       email = null;
       publish({ state: "signed_out" });
     },
@@ -496,8 +585,120 @@ export function createInMemoryApi(options: InMemoryOptions = {}): OrganizerApi {
       autostart = enabled;
       return autostart;
     },
+
+    async getGitHubStatus() {
+      return { ...githubStatus };
+    },
+
+    onGitHubStatus(listener) {
+      githubListeners.add(listener);
+      return () => githubListeners.delete(listener);
+    },
+
+    async githubConnectStart() {
+      if (!githubConfigured) throw new ApiError("not_configured", "GitHub is not configured in this build");
+      if (!network.online) throw new ApiError("offline", "network error: connection refused");
+      const start = {
+        userCode: SAMPLE_GITHUB_CODE,
+        verificationUri: "https://github.com/login/device",
+        expiresAt: isoSeconds(new Date(now().getTime() + 15 * 60_000)),
+      };
+      githubData = emptyGitHub();
+      publishGitHub({ state: "connecting", ...start, stale: false });
+      clearTimeout(authorizeTimer);
+      if (authorizeAfterMs !== null) authorizeTimer = setTimeout(authorizeGitHub, authorizeAfterMs);
+      return start;
+    },
+
+    async githubConnectCancel() {
+      if (githubStatus.state === "connecting") forgetGitHub();
+      return { ...githubStatus };
+    },
+
+    async githubDisconnect() {
+      forgetGitHub();
+      return { ...githubStatus };
+    },
+
+    async getGitHubData() {
+      return githubSnapshot();
+    },
+
+    async githubRefresh() {
+      if (githubStatus.state !== "connected" && githubStatus.state !== "error") {
+        throw new ApiError("not_signed_in", "GitHub is not connected");
+      }
+      return fetchGitHub();
+    },
+
+    async openExternal(url) {
+      openUrl(url);
+    },
   };
-  return api;
+  return Object.assign(api, { simulateGitHubAuthorized: authorizeGitHub });
+}
+
+// ----- GitHub sample data -----
+
+/** RFC 3339 without milliseconds, like the Rust core sends. */
+function isoSeconds(date: Date): string {
+  return date.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+function hoursBefore(now: Date, hours: number): string {
+  return isoSeconds(new Date(now.getTime() - hours * 3_600_000));
+}
+
+export function sampleRepos(now: Date): GitHubRepo[] {
+  const repo = (
+    id: number,
+    owner: string,
+    name: string,
+    isPrivate: boolean,
+    language: string | null,
+    hours: number,
+    description: string | null,
+  ): GitHubRepo => ({
+    id,
+    fullName: `${owner}/${name}`,
+    name,
+    owner,
+    private: isPrivate,
+    htmlUrl: `https://github.com/${owner}/${name}`,
+    description,
+    language,
+    updatedAt: hoursBefore(now, hours),
+  });
+  return [
+    repo(1, SAMPLE_GITHUB_LOGIN, "daymark", true, "Rust", 2, "A calm organizer for reminders and events."),
+    repo(2, "gentle-labs", "field-notes", false, "TypeScript", 26, "Notes collected while building."),
+    repo(3, SAMPLE_GITHUB_LOGIN, "budget-sheet", true, null, 80, null),
+  ];
+}
+
+export function samplePullRequests(now: Date): GitHubPullRequest[] {
+  return [
+    {
+      id: 11,
+      title: "Retry the sync push after a timeout",
+      repo: `${SAMPLE_GITHUB_LOGIN}/daymark`,
+      number: 142,
+      author: "sam-lee",
+      htmlUrl: `https://github.com/${SAMPLE_GITHUB_LOGIN}/daymark/pull/142`,
+      updatedAt: hoursBefore(now, 1),
+      draft: false,
+    },
+    {
+      id: 12,
+      title: "Update the onboarding copy",
+      repo: "gentle-labs/field-notes",
+      number: 54,
+      author: "priya",
+      htmlUrl: "https://github.com/gentle-labs/field-notes/pull/54",
+      updatedAt: hoursBefore(now, 30),
+      draft: true,
+    },
+  ];
 }
 
 // ----- seed data -----

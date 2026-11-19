@@ -14,13 +14,21 @@ pub const PUBLISHABLE_KEY_VAR: &str = "KIRK_SUPABASE_PUBLISHABLE_KEY";
 /// Legacy name (the JWT "anon" key); still accepted.
 pub const ANON_KEY_VAR: &str = "KIRK_SUPABASE_ANON_KEY";
 
+/// The GitHub App's client id (public; see `crate::github::config`).
+pub const GITHUB_CLIENT_ID_VAR: &str = "KIRK_GITHUB_CLIENT_ID";
+
 /// The only variables ever read from a `.env` file. Anything else in it,
 /// such as a secret/service-role key, is ignored and never enters the app.
-const DOTENV_ALLOWED: [&str; 3] = [URL_VAR, PUBLISHABLE_KEY_VAR, ANON_KEY_VAR];
+const DOTENV_ALLOWED: [&str; 4] = [
+    URL_VAR,
+    PUBLISHABLE_KEY_VAR,
+    ANON_KEY_VAR,
+    GITHUB_CLIENT_ID_VAR,
+];
 
 /// Parses `KEY=value` lines (optional `export`, quotes, comments), keeping
 /// only [`DOTENV_ALLOWED`] keys.
-fn parse_dotenv(text: &str) -> std::collections::HashMap<String, String> {
+pub(crate) fn parse_dotenv(text: &str) -> std::collections::HashMap<String, String> {
     text.lines()
         .filter_map(|line| {
             let line = line.trim();
@@ -44,7 +52,7 @@ fn parse_dotenv(text: &str) -> std::collections::HashMap<String, String> {
 /// Debug builds read the repository's `.env` (next to `src-tauri`), so
 /// `pnpm tauri dev` picks it up without exporting variables. Release builds
 /// never read files: they use the process environment or compiled-in values.
-fn dev_dotenv() -> std::collections::HashMap<String, String> {
+pub(crate) fn dev_dotenv() -> std::collections::HashMap<String, String> {
     if !cfg!(debug_assertions) {
         return Default::default();
     }
@@ -204,16 +212,30 @@ mod tests {
              KIRK_SUPABASE_PUBLISHABLE_KEY='sb_publishable_abc'\n\
              KIRK_SUPABASE_SECRET_KEY=sb_secret_never\n\
              export KIRK_SUPABASE_ANON_KEY=anon\n\
+             KIRK_GITHUB_CLIENT_SECRET=never\n\
              garbage line\n",
         );
-        assert_eq!(vars.get(URL_VAR).map(String::as_str), Some("https://x.supabase.co"));
+        assert_eq!(
+            vars.get(URL_VAR).map(String::as_str),
+            Some("https://x.supabase.co")
+        );
         assert_eq!(
             vars.get(PUBLISHABLE_KEY_VAR).map(String::as_str),
             Some("sb_publishable_abc")
         );
         assert_eq!(vars.get(ANON_KEY_VAR).map(String::as_str), Some("anon"));
         assert!(!vars.values().any(|v| v.contains("sb_secret")));
+        assert!(!vars.values().any(|v| v == "never"));
         assert_eq!(vars.len(), 3);
+    }
+
+    #[test]
+    fn dotenv_parser_also_keeps_the_github_client_id() {
+        let vars = parse_dotenv("KIRK_GITHUB_CLIENT_ID=Iv23liExample\n");
+        assert_eq!(
+            vars.get(GITHUB_CLIENT_ID_VAR).map(String::as_str),
+            Some("Iv23liExample")
+        );
     }
 
     #[test]

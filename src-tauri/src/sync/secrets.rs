@@ -118,7 +118,7 @@ pub fn platform_secret_store() -> Arc<dyn SecretStore> {
 }
 
 #[cfg(windows)]
-pub use keyring_store::KeyringSecretStore;
+pub use keyring_store::{KeyringBlob, KeyringSecretStore};
 
 #[cfg(windows)]
 mod keyring_store {
@@ -127,15 +127,16 @@ mod keyring_store {
     pub const SERVICE: &str = "com.kirk.organizer";
     pub const ACCOUNT: &str = "supabase-session";
 
-    /// One generic credential in Windows Credential Manager holding the
-    /// session as JSON (stored as raw UTF-8 bytes).
+    /// One generic credential in Windows Credential Manager holding raw
+    /// bytes. Credential Manager protects it with DPAPI under the user's
+    /// Windows account. Shared by every secret the app keeps.
     #[derive(Debug, Clone)]
-    pub struct KeyringSecretStore {
+    pub struct KeyringBlob {
         service: String,
         account: String,
     }
 
-    impl KeyringSecretStore {
+    impl KeyringBlob {
         pub fn new(service: impl Into<String>, account: impl Into<String>) -> Self {
             Self {
                 service: service.into(),
@@ -146,28 +147,61 @@ mod keyring_store {
         fn entry(&self) -> Result<keyring::Entry, SecretError> {
             keyring::Entry::new(&self.service, &self.account).map_err(unavailable)
         }
+
+        /// The stored bytes, or `None` when there is no credential.
+        pub fn read(&self) -> Result<Option<Vec<u8>>, SecretError> {
+            match self.entry()?.get_secret() {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(keyring::Error::NoEntry) => Ok(None),
+                Err(err) => Err(unavailable(err)),
+            }
+        }
+
+        pub fn write(&self, bytes: &[u8]) -> Result<(), SecretError> {
+            self.entry()?.set_secret(bytes).map_err(unavailable)
+        }
+
+        /// Removes the credential; succeeds if there was none.
+        pub fn delete(&self) -> Result<(), SecretError> {
+            match self.entry()?.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(err) => Err(unavailable(err)),
+            }
+        }
     }
 
     fn unavailable(err: keyring::Error) -> SecretError {
         SecretError::Unavailable(err.to_string())
     }
 
+    /// The session as JSON in one [`KeyringBlob`].
+    #[derive(Debug, Clone)]
+    pub struct KeyringSecretStore {
+        blob: KeyringBlob,
+    }
+
+    impl KeyringSecretStore {
+        pub fn new(service: impl Into<String>, account: impl Into<String>) -> Self {
+            Self {
+                blob: KeyringBlob::new(service, account),
+            }
+        }
+    }
+
     impl SecretStore for KeyringSecretStore {
         fn load(&self) -> Result<Option<StoredSession>, SecretError> {
-            match self.entry()?.get_secret() {
-                Ok(bytes) => serde_json::from_slice(&bytes)
+            match self.blob.read()? {
+                Some(bytes) => serde_json::from_slice(&bytes)
                     .map(Some)
                     .map_err(|err| SecretError::Corrupt(err.to_string())),
-                Err(keyring::Error::NoEntry) => Ok(None),
-                Err(err) => Err(unavailable(err)),
+                None => Ok(None),
             }
         }
 
         fn save(&self, session: &StoredSession) -> Result<(), SecretError> {
-            let entry = self.entry()?;
             let json =
                 serde_json::to_vec(session).map_err(|e| SecretError::Corrupt(e.to_string()))?;
-            match entry.set_secret(&json) {
+            match self.blob.write(&json) {
                 Ok(()) => Ok(()),
                 // Credential Manager caps a secret at 2560 bytes; a large access
                 // token is dropped and fetched again by refreshing.
@@ -179,17 +213,14 @@ mod keyring_store {
                     };
                     let json = serde_json::to_vec(&slim)
                         .map_err(|e| SecretError::Corrupt(e.to_string()))?;
-                    entry.set_secret(&json).map_err(unavailable)
+                    self.blob.write(&json)
                 }
-                Err(err) => Err(unavailable(err)),
+                Err(err) => Err(err),
             }
         }
 
         fn clear(&self) -> Result<(), SecretError> {
-            match self.entry()?.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-                Err(err) => Err(unavailable(err)),
-            }
+            self.blob.delete()
         }
     }
 }

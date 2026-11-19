@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   ApiError,
   type Category,
@@ -7,6 +8,9 @@ import {
   type Conflict,
   type ConflictKeep,
   type ErrorCode,
+  type GitHubConnectStart,
+  type GitHubData,
+  type GitHubStatus,
   type Item,
   type ItemInput,
   type ListQuery,
@@ -81,5 +85,22 @@ export function createTauriApi(currentZone: () => string): OrganizerApi {
       subscribe<NotificationStatus>("notification-status", listener),
     getAutostart: () => call<boolean>("get_autostart"),
     setAutostart: (enabled) => call<boolean>("set_autostart", { enabled }),
+
+    getGitHubStatus: () => call<GitHubStatus>("get_github_status"),
+    onGitHubStatus: (listener) => subscribe<GitHubStatus>("github-status", listener),
+    githubConnectStart: () => call<GitHubConnectStart>("github_connect_start"),
+    githubConnectCancel: () => call<GitHubStatus>("github_connect_cancel"),
+    githubDisconnect: () => call<GitHubStatus>("github_disconnect"),
+    getGitHubData: () => call<GitHubData>("get_github_data"),
+    githubRefresh: () => call<GitHubData>("github_refresh"),
+    async openExternal(url) {
+      // Only web links leave the app.
+      if (!/^https:\/\//.test(url)) throw new ApiError("invalid_input", `not a web link: ${url}`);
+      try {
+        await openUrl(url);
+      } catch (err) {
+        throw new ApiError("platform", `the link could not be opened: ${String(err)}`);
+      }
+    },
   };
 }

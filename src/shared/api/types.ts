@@ -154,6 +154,63 @@ export interface NotificationStatus {
   message?: string;
 }
 
+// ----- GitHub, read-only (src-tauri/src/github/service.rs) -----
+
+export type GitHubState = "not_configured" | "disconnected" | "connecting" | "connected" | "error";
+
+export interface GitHubStatus {
+  state: GitHubState;
+  login?: string;
+  /** While connecting: the code to enter at `verificationUri`. */
+  userCode?: string;
+  verificationUri?: string;
+  /** While connecting: RFC 3339 instant the code stops working. */
+  expiresAt?: string;
+  /** RFC 3339 time of the data shown. */
+  lastUpdatedAt?: string;
+  /** The last refresh failed, so the data shown is older than it should be. */
+  stale: boolean;
+  message?: string;
+}
+
+export interface GitHubConnectStart {
+  userCode: string;
+  verificationUri: string;
+  expiresAt: string;
+}
+
+export interface GitHubRepo {
+  id: number;
+  /** `owner/name` */
+  fullName: string;
+  name: string;
+  owner: string;
+  private: boolean;
+  htmlUrl: string;
+  description: string | null;
+  language: string | null;
+  updatedAt: string;
+}
+
+export interface GitHubPullRequest {
+  id: number;
+  title: string;
+  /** `owner/name` */
+  repo: string;
+  number: number;
+  author: string | null;
+  htmlUrl: string;
+  updatedAt: string;
+  draft: boolean;
+}
+
+export interface GitHubData {
+  repos: GitHubRepo[];
+  reviewQueue: GitHubPullRequest[];
+  fetchedAt: string | null;
+  stale: boolean;
+}
+
 export class ApiError extends Error {
   readonly code: ErrorCode;
 
@@ -200,4 +257,19 @@ export interface OrganizerApi {
   getAutostart(): Promise<boolean>;
   /** Turns "start at login" on or off; resolves with the new setting. */
   setAutostart(enabled: boolean): Promise<boolean>;
+
+  getGitHubStatus(): Promise<GitHubStatus>;
+  /** Calls `listener` on every GitHub status change; returns an unsubscribe function. */
+  onGitHubStatus(listener: (status: GitHubStatus) => void): () => void;
+  /** Starts the device-flow sign-in; the core polls until it completes. */
+  githubConnectStart(): Promise<GitHubConnectStart>;
+  githubConnectCancel(): Promise<GitHubStatus>;
+  /** Deletes the GitHub token and the cached results. */
+  githubDisconnect(): Promise<GitHubStatus>;
+  /** The cached results (no network). */
+  getGitHubData(): Promise<GitHubData>;
+  /** Fetches fresh results; on failure resolves with the cache marked stale. */
+  githubRefresh(): Promise<GitHubData>;
+  /** Opens an https link in the default browser. */
+  openExternal(url: string): Promise<void>;
 }

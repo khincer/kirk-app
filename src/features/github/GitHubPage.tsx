@@ -1,56 +1,54 @@
+import { useState } from "react";
+import { useEnv } from "../../app/env";
 import { Icon } from "../../shared/ui/Icon";
 import { PageHeading } from "../../shared/ui/PageHeading";
-import { StateMessage } from "../../shared/ui/StateMessage";
+import { DisconnectDialog } from "./DisconnectDialog";
+import { GitHubView } from "./GitHubView";
+import { useGitHub } from "./useGitHub";
 
-/** GitHub is not built yet: show where it will live, without pretend data. */
+/** Container: read-only GitHub, connected through the device flow. */
 export function GitHubPage() {
+  const { now, zone } = useEnv();
+  const github = useGitHub();
+  const [confirming, setConfirming] = useState(false);
+  const state = github.status?.state;
+  const canRefresh = state === "connected" || (state === "error" && !!github.status?.login);
+
   return (
     <>
       <PageHeading
         eyebrow="Developer life"
         title="GitHub"
         lead="Your repositories and review queue, gathered in one place."
+        action={
+          canRefresh && (
+            <button
+              type="button"
+              className="secondary"
+              onClick={github.refresh}
+              disabled={github.busy === "refresh"}
+            >
+              <Icon name="refresh" />
+              {github.busy === "refresh" ? "Refreshing…" : "Refresh"}
+            </button>
+          )
+        }
       />
-
-      <div className="status-bar">
-        <span className="status-text">
-          <Icon name="github" />
-          <span>
-            <strong>Not connected</strong>
-            <span id="github-coming">
-              GitHub sign-in is coming in a later update. It will only read your repositories and
-              the pull requests waiting for your review.
-            </span>
-          </span>
-        </span>
-        {/* TODO: start the GitHub device-flow sign-in once it exists. */}
-        <button type="button" className="secondary" disabled aria-describedby="github-coming">
-          Connect GitHub
-        </button>
-      </div>
-
-      <div className="grid split">
-        <section className="card" aria-labelledby="repos-heading">
-          <div className="card-head">
-            <div>
-              <h2 id="repos-heading">Your repositories</h2>
-              <p>Recently updated</p>
-            </div>
-          </div>
-          <StateMessage kind="empty">Your repositories will show up here once GitHub is connected.</StateMessage>
-        </section>
-        <section className="card" aria-labelledby="queue-heading">
-          <div className="card-head">
-            <div>
-              <h2 id="queue-heading">Review queue</h2>
-              <p>Pull requests waiting for your eyes</p>
-            </div>
-          </div>
-          <StateMessage kind="empty">
-            Pull requests that ask for your review will show up here.
-          </StateMessage>
-        </section>
-      </div>
+      <GitHubView
+        status={github.status}
+        data={github.data}
+        busy={github.busy}
+        error={github.error}
+        now={now()}
+        zone={zone()}
+        onConnect={github.connect}
+        onCancel={github.cancel}
+        onAskDisconnect={() => setConfirming(true)}
+        onOpen={github.open}
+      />
+      {confirming && (
+        <DisconnectDialog onConfirm={github.disconnect} onClose={() => setConfirming(false)} />
+      )}
     </>
   );
 }

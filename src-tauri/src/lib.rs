@@ -2,6 +2,7 @@ pub mod commands;
 pub mod core;
 #[cfg(desktop)]
 pub mod desktop;
+pub mod github;
 pub mod notify;
 pub mod sync;
 
@@ -11,6 +12,10 @@ use tauri::{Emitter, Manager};
 
 use crate::commands::{AppState, seed_default_categories};
 use crate::core::store::Store;
+use crate::github::{
+    GitHubConfig, GitHubService, GitHubServiceConfig, HttpGitHub, ThreadSleeper,
+    platform_token_store,
+};
 use crate::notify::{Policy, Scheduler, SchedulerConfig, SystemZone};
 use crate::sync::{
     AuthClient, Cadence, LiveSync, LiveSyncConfig, SessionManager, SupabaseConfig,
@@ -25,6 +30,36 @@ pub const SYNC_STATUS_EVENT: &str = "sync-status";
 
 /// Tauri event carrying [`notify::NotificationStatus`].
 pub const NOTIFICATION_STATUS_EVENT: &str = "notification-status";
+
+/// Tauri event carrying [`github::GitHubStatus`].
+pub const GITHUB_STATUS_EVENT: &str = "github-status";
+
+/// The read-only GitHub connection. Without a client id it still exists,
+/// reports "not configured", and can clear a stored token on sign-out.
+fn github(
+    store: Arc<Mutex<Store>>,
+    app: &tauri::AppHandle,
+) -> Result<Arc<GitHubService>, github::GitHubError> {
+    let emitter = app.clone();
+    let service = GitHubService::new(GitHubServiceConfig {
+        client_id: GitHubConfig::from_env().map(|config| config.client_id),
+        api: Arc::new(HttpGitHub::new()?),
+        tokens: platform_token_store(),
+        store,
+        clock: Arc::new(SystemClock),
+        sleeper: Arc::new(ThreadSleeper),
+        on_status: Box::new(move |status| {
+            let _ = emitter.emit(GITHUB_STATUS_EVENT, status);
+        }),
+    });
+    if service.is_configured() {
+        // Restores a stored token (no network); the worker refreshes now
+        // and every 10 minutes.
+        service.start();
+        service.spawn_worker();
+    }
+    Ok(service)
+}
 
 /// The reminder scheduler, showing notifications through the Tauri plugin.
 fn scheduler(store: Arc<Mutex<Store>>, app: &tauri::AppHandle) -> Arc<Scheduler> {
@@ -125,7 +160,12 @@ pub fn run() {
             if let Err(err) = reminders.spawn_worker() {
                 eprintln!("could not start the reminder scheduler: {err}");
             }
-            app.manage(AppState::new(store, sync).with_scheduler(reminders));
+            let github = github(store.clone(), app.handle())?;
+            app.manage(
+                AppState::new(store, sync)
+                    .with_scheduler(reminders)
+                    .with_github(github),
+            );
             #[cfg(desktop)]
             {
                 desktop::install_tray(app)?;
@@ -157,6 +197,12 @@ pub fn run() {
             commands::account::sign_out,
             commands::account::sync_now,
             commands::notifications::get_notification_status,
+            commands::github::get_github_status,
+            commands::github::github_connect_start,
+            commands::github::github_connect_cancel,
+            commands::github::github_disconnect,
+            commands::github::get_github_data,
+            commands::github::github_refresh,
             #[cfg(desktop)]
             commands::notifications::autostart::get_autostart,
             #[cfg(desktop)]
