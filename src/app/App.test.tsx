@@ -467,20 +467,13 @@ describe("settings", () => {
     await waitFor(() => expect(within(list).queryByText("Car and bike")).not.toBeInTheDocument());
   });
 
-  it("toggles device preferences with keyboard-operable switches", async () => {
-    const { user, preferences } = await renderApp();
+  it("offers only real settings switches", async () => {
+    const { user } = await renderApp();
     await goTo(user, "Settings");
 
-    const native = await screen.findByRole("switch", { name: "Native notifications" });
-    expect(native).toHaveAttribute("aria-checked", "true");
-    expect(native).toHaveAccessibleDescription(/Coming soon/);
-    native.focus();
-    await user.keyboard(" ");
-    expect(native).toHaveAttribute("aria-checked", "false");
-    expect(preferences.load().nativeNotifications).toBe(false);
-
-    expect(screen.getByRole("switch", { name: "Windows background delivery" })).toBeInTheDocument();
+    expect(await screen.findByRole("switch", { name: "Start at login" })).toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: /cellular|birthday|payment/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Native notifications" })).not.toBeInTheDocument();
   });
 });
 

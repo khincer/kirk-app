@@ -99,12 +99,14 @@ export type ErrorCode =
   | "invalid_credentials"
   | "account_exists"
   | "weak_password"
+  | "email_not_confirmed"
   | "auth"
   | "offline"
   | "server"
   | "not_configured"
   | "not_signed_in"
-  | "sync_incomplete";
+  | "sync_incomplete"
+  | "platform";
 
 // ----- account and sync (src-tauri/src/commands/account.rs, sync/live.rs) -----
 
@@ -136,6 +138,21 @@ export interface SignOutPreview {
 
 /** `sync_first` refuses to sign out while changes remain unsynced. */
 export type SignOutMode = "sync_first" | "discard";
+
+// ----- reminder notifications (src-tauri/src/notify/scheduler.rs) -----
+
+/**
+ * `paused`: the scheduler is not running, so reminders will not fire.
+ * `permission_denied`: the device blocks notifications for the app.
+ */
+export type NotificationState = "running" | "paused" | "permission_denied" | "unsupported";
+
+export interface NotificationStatus {
+  state: NotificationState;
+  /** RFC 3339 instant of the next reminder or event, if any. */
+  nextAt: string | null;
+  message?: string;
+}
 
 export class ApiError extends Error {
   readonly code: ErrorCode;
@@ -175,4 +192,12 @@ export interface OrganizerApi {
   getSyncStatus(): Promise<SyncStatus>;
   /** Calls `listener` on every sync status change; returns an unsubscribe function. */
   onSyncStatus(listener: (status: SyncStatus) => void): () => void;
+
+  getNotificationStatus(): Promise<NotificationStatus>;
+  /** Calls `listener` on every reminder scheduler status change; returns an unsubscribe function. */
+  onNotificationStatus(listener: (status: NotificationStatus) => void): () => void;
+  /** Whether daymark starts in the tray when the user signs in. */
+  getAutostart(): Promise<boolean>;
+  /** Turns "start at login" on or off; resolves with the new setting. */
+  setAutostart(enabled: boolean): Promise<boolean>;
 }

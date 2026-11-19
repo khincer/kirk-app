@@ -70,6 +70,19 @@ struct WireSession {
     user: Option<WireUser>,
 }
 
+/// A successful sign-up reply with no access token means the account exists
+/// but must confirm its email before it can sign in.
+fn sign_up_outcome(wire: WireSession) -> SyncResult<Session> {
+    if wire.access_token.is_none() {
+        return Err(SyncError::Auth {
+            status: 200,
+            code: Some("email_not_confirmed".into()),
+            message: "Account created. Confirm your email address, then sign in.".into(),
+        });
+    }
+    wire.into_session()
+}
+
 impl WireSession {
     fn into_session(self) -> SyncResult<Session> {
         let missing = |what: &str| SyncError::Protocol(format!("auth response without {what}"));
@@ -114,16 +127,17 @@ impl AuthClient {
         wire.into_session()
     }
 
-    /// Creates an account and returns its session. Only works where email
-    /// confirmation is disabled (local development and tests).
+    /// Creates an account and returns its session. Where email
+    /// confirmation is enabled the server creates the account but returns no
+    /// session; that is reported as `email_not_confirmed`.
     pub fn sign_up(&self, email: &str, password: &str) -> SyncResult<Session> {
-        self.post_session("signup", json!({ "email": email, "password": password }))
-            .map_err(|err| match err {
-                SyncError::Protocol(_) => SyncError::Protocol(
-                    "sign-up returned no session (email confirmation enabled?)".into(),
-                ),
-                other => other,
-            })
+        let response = self
+            .http
+            .post(self.url("signup"))
+            .header("apikey", &self.api_key)
+            .json(&json!({ "email": email, "password": password }))
+            .send()?;
+        sign_up_outcome(check(response, Api::Auth)?.json()?)
     }
 
     pub fn sign_in(&self, email: &str, password: &str) -> SyncResult<Session> {
@@ -184,6 +198,19 @@ impl AuthApi for AuthClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sign_up_without_session_means_confirmation_pending() {
+        // GoTrue's reply when "Confirm email" is on: the user, no tokens.
+        let body = r#"{"id":"7b3c1f2e-0000-4000-8000-000000000001","email":"a@b.c","confirmation_sent_at":"2026-11-18T12:00:00Z"}"#;
+        let wire: WireSession = serde_json::from_str(body).unwrap();
+        match sign_up_outcome(wire) {
+            Err(SyncError::Auth { code, .. }) => {
+                assert_eq!(code.as_deref(), Some("email_not_confirmed"))
+            }
+            other => panic!("expected email_not_confirmed, got {other:?}"),
+        }
+    }
 
     #[test]
     fn session_debug_never_prints_tokens() {

@@ -38,7 +38,7 @@ Build a private personal hub for Android and Windows, using Rust for app logic a
   - Reschedule all pending reminders on boot (`BOOT_COMPLETED`), after sync, and after any edit.
   - Doze mode may delay delivery; document it as a known limitation.
 - Windows:
-  - The app runs as a system-tray process, launched at login (autostart).
+  - The app runs as a system-tray process. Launching at login (autostart) is a user setting, off by default.
   - Tauri desktop notifications are immediate-only, so the tray process owns a scheduler that fires due reminders.
   - On startup, show any reminders that came due while the process was not running.
   - The UI shows a clear "reminders paused" state if the scheduler is not running.

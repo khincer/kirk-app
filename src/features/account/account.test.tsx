@@ -128,6 +128,31 @@ describe("create an account", () => {
     expect(await screen.findByRole("navigation", { name: "Main" })).toBeInTheDocument();
   });
 
+  it("asks to confirm the email when the server requires it, then to sign in", async () => {
+    const { user } = setup({ signedInAs: null, emailConfirmation: true });
+    const form = await signInForm();
+    await user.click(within(form).getByRole("button", { name: "Create an account" }));
+    const signUp = screen.getByRole("form", { name: "Create your account" });
+    await user.type(within(signUp).getByLabelText("Email address"), "new@example.com");
+    await user.type(within(signUp).getByLabelText("Password"), "a fresh password");
+    await user.click(within(signUp).getByRole("button", { name: "Create account" }));
+
+    expect(await within(signUp).findByRole("alert")).toHaveTextContent(
+      /Check your inbox.*confirm.*then sign in/i,
+    );
+    await user.click(within(signUp).getByRole("button", { name: "Sign in instead" }));
+    const signIn = screen.getByRole("form", { name: "Your life, in view." });
+    // The fields keep what was typed for the sign-up.
+    expect(within(signIn).getByLabelText("Email address")).toHaveValue("new@example.com");
+    const password = within(signIn).getByLabelText("Password");
+    await user.clear(password);
+    await user.type(password, "a fresh password");
+    await user.click(within(signIn).getByRole("button", { name: "Sign in" }));
+    expect(await within(signIn).findByRole("alert")).toHaveTextContent(
+      /Confirm your email first/,
+    );
+  });
+
   it("offers to sign in when the email already has an account", async () => {
     const { user, api } = setup();
     await screen.findByRole("navigation", { name: "Main" });

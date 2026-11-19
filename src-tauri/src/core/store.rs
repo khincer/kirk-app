@@ -206,6 +206,22 @@ CREATE TABLE remote_staging (
     PRIMARY KEY (record_id, field)
 );
 "#,
+    r#"
+-- Local reminder notifications (device-only, never synced): occurrences
+-- already shown, keyed by item and occurrence instant (Unix ms), and the
+-- scheduler's own state (time of its last pass).
+CREATE TABLE notify_fired (
+    item_id       TEXT NOT NULL,
+    occurrence_ms INTEGER NOT NULL,
+    PRIMARY KEY (item_id, occurrence_ms)
+);
+CREATE INDEX notify_fired_by_time ON notify_fired (occurrence_ms);
+
+CREATE TABLE notify_state (
+    key   TEXT PRIMARY KEY NOT NULL,
+    value TEXT NOT NULL
+);
+"#,
 ];
 
 const STATE_NODE_ID: &str = "node_id";
@@ -214,6 +230,8 @@ const STATE_SERVER_CURSOR: &str = "server_cursor";
 const STATE_OWNER_USER_ID: &str = "owner_user_id";
 const STATE_DEFAULTS_SEEDED: &str = "defaults_seeded";
 const STATE_LAST_SYNCED_AT: &str = "last_synced_at";
+/// Key in `notify_state`: Unix ms of the scheduler's last pass.
+const NOTIFY_LAST_RUN: &str = "last_run_ms";
 
 pub struct Store {
     conn: Connection,
@@ -605,8 +623,8 @@ impl Store {
         put_state(&self.conn, STATE_LAST_SYNCED_AT, at)
     }
 
-    /// Deletes every record, pending change, conflict, base revision and all
-    /// sync state (cursor, owner, clock), then compacts the file so deleted
+    /// Deletes every record, pending change, conflict, base revision, all
+    /// sync state (cursor, owner, clock) and the notification log, then compacts the file so deleted
     /// pages do not linger on disk. The device gets a new HLC node id.
     pub fn wipe_all(&mut self) -> StoreResult<()> {
         let node = Uuid::new_v4().to_string();
@@ -618,12 +636,78 @@ impl Store {
              DELETE FROM base_revs;
              DELETE FROM conflicts;
              DELETE FROM remote_staging;
-             DELETE FROM sync_state;",
+             DELETE FROM sync_state;
+             DELETE FROM notify_fired;
+             DELETE FROM notify_state;",
         )?;
         put_state(&tx, STATE_NODE_ID, &node)?;
         tx.commit()?;
         self.clock = HlcClock::new(node);
         self.conn.execute_batch("VACUUM")?;
+        Ok(())
+    }
+
+    // ----- notification log (local only, not synced) -----
+
+    /// When the reminder scheduler last ran on this device; `None` on a new
+    /// install or after a wipe.
+    pub fn notify_last_run(&self) -> StoreResult<Option<DateTime<Utc>>> {
+        let value: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM notify_state WHERE key = ?1",
+                [NOTIFY_LAST_RUN],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(value
+            .and_then(|v| v.parse::<i64>().ok())
+            .and_then(DateTime::from_timestamp_millis))
+    }
+
+    /// Occurrences `(item id, instant)` recorded as fired at or after `since`.
+    pub fn fired_since(&self, since: DateTime<Utc>) -> StoreResult<Vec<(Uuid, DateTime<Utc>)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT item_id, occurrence_ms FROM notify_fired WHERE occurrence_ms >= ?1")?;
+        let rows = stmt
+            .query_map([since.timestamp_millis()], |r| {
+                let id: String = r.get(0)?;
+                let ms: i64 = r.get(1)?;
+                let at = DateTime::from_timestamp_millis(ms)
+                    .ok_or_else(|| conversion_error(1, format!("invalid instant {ms}")))?;
+                Ok((parse_uuid(0, &id)?, at))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// Records one scheduler pass in one transaction: the occurrences it
+    /// fired, its time, and drops log rows older than `prune_before` (they
+    /// are outside every future window, so the log stays bounded).
+    pub fn record_notify_run(
+        &mut self,
+        fired: &[(Uuid, DateTime<Utc>)],
+        ran_at: DateTime<Utc>,
+        prune_before: DateTime<Utc>,
+    ) -> StoreResult<()> {
+        let tx = self.conn.transaction()?;
+        for (id, at) in fired {
+            tx.execute(
+                "INSERT OR IGNORE INTO notify_fired (item_id, occurrence_ms) VALUES (?1, ?2)",
+                params![id.to_string(), at.timestamp_millis()],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM notify_fired WHERE occurrence_ms < ?1",
+            [prune_before.timestamp_millis()],
+        )?;
+        tx.execute(
+            "INSERT INTO notify_state (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![NOTIFY_LAST_RUN, ran_at.timestamp_millis().to_string()],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1341,5 +1425,71 @@ mod tests {
             assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len() as u32);
             assert_eq!(store.list_items().unwrap(), vec![item.clone()]);
         }
+    }
+
+    // ----- notification log -----
+
+    fn at(h: u32, mi: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 11, 18, h, mi, 0).unwrap()
+    }
+
+    #[test]
+    fn notify_run_starts_empty() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(store.notify_last_run().unwrap(), None);
+        assert!(store.fired_since(at(0, 0)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn notify_run_records_fired_occurrences_and_last_run() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        store
+            .record_notify_run(&[(a, at(9, 0)), (b, at(9, 0))], at(9, 1), at(0, 0))
+            .unwrap();
+        // Recording the same occurrence again is a no-op, not an error.
+        store
+            .record_notify_run(&[(a, at(9, 0))], at(9, 2), at(0, 0))
+            .unwrap();
+
+        assert_eq!(store.notify_last_run().unwrap(), Some(at(9, 2)));
+        let mut fired = store.fired_since(at(8, 0)).unwrap();
+        fired.sort();
+        let mut expected = vec![(a, at(9, 0)), (b, at(9, 0))];
+        expected.sort();
+        assert_eq!(fired, expected);
+        assert_eq!(store.fired_since(at(9, 0)).unwrap().len(), 2);
+        assert!(store.fired_since(at(9, 1)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn notify_run_prunes_old_rows() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = Uuid::new_v4();
+        store
+            .record_notify_run(&[(id, at(1, 0)), (id, at(5, 0))], at(5, 0), at(0, 0))
+            .unwrap();
+        store.record_notify_run(&[], at(6, 0), at(2, 0)).unwrap();
+        assert_eq!(store.fired_since(at(0, 0)).unwrap(), vec![(id, at(5, 0))]);
+    }
+
+    #[test]
+    fn notify_log_is_not_synced() {
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .record_notify_run(&[(Uuid::new_v4(), at(9, 0))], at(9, 0), at(0, 0))
+            .unwrap();
+        assert_eq!(store.pending_outbox_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn wipe_all_clears_the_notify_log() {
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .record_notify_run(&[(Uuid::new_v4(), at(9, 0))], at(9, 1), at(0, 0))
+            .unwrap();
+        store.wipe_all().unwrap();
+        assert_eq!(store.notify_last_run().unwrap(), None);
+        assert!(store.fired_since(at(0, 0)).unwrap().is_empty());
     }
 }

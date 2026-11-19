@@ -178,8 +178,9 @@ not create its own copies.
   any change is still pending; nothing is wiped. `sign_out("discard")` wipes
   right away.
 - Wiping (`Store::wipe_all`) deletes items, categories, outbox, base
-  revisions, conflicts, staging and all sync state (cursor, owner, clock),
-  then `VACUUM`s the file. The stored session is removed too.
+  revisions, conflicts, staging, all sync state (cursor, owner, clock) and
+  the local reminder log (see `notifications.md`), then `VACUUM`s the file.
+  The stored session is removed too.
 - The store records its owner (`owner_user_id`). If a different user signs in
   on a device that still holds another user's data, it is wiped first.
 
@@ -190,10 +191,13 @@ not create its own copies.
 
 ## Configuration
 
-The Supabase URL and the publishable (anon) key come from
-`KIRK_SUPABASE_URL` and `KIRK_SUPABASE_ANON_KEY`: compiled in at build time
-(`option_env!`), overridden by the same variables at run time. Without them
-the app shows "Sync is not configured". See `.env.example`.
+The Supabase URL and the publishable key come from `KIRK_SUPABASE_URL` and
+`KIRK_SUPABASE_PUBLISHABLE_KEY` (the legacy `KIRK_SUPABASE_ANON_KEY` is still
+accepted). Order: process environment, then (debug builds only) the
+repository's `.env`, then the values compiled in (`option_env!`). From `.env`
+only these three variables are read; anything else, such as a secret key, is
+ignored. Without a URL and a key the app shows "Sync is not configured". See
+`.env.example`.
 
 ### Running against the local stack
 

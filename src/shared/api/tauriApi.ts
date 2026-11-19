@@ -10,6 +10,7 @@ import {
   type Item,
   type ItemInput,
   type ListQuery,
+  type NotificationStatus,
   type OccurrencesQuery,
   type OrganizerApi,
   type Session,
@@ -33,6 +34,14 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
   } catch (err) {
     throw toApiError(err);
   }
+}
+
+function subscribe<T>(event: string, listener: (payload: T) => void): () => void {
+  // `listen` resolves asynchronously; unsubscribing before it does still detaches.
+  const unlisten = listen<T>(event, (e) => listener(e.payload));
+  return () => {
+    void unlisten.then((stop) => stop());
+  };
 }
 
 /** Adapter over the Tauri commands in src-tauri/src/commands. */
@@ -65,12 +74,12 @@ export function createTauriApi(currentZone: () => string): OrganizerApi {
     signOut: (mode: SignOutMode) => call<void>("sign_out", { mode }),
     syncNow: () => call<SyncStatus>("sync_now"),
     getSyncStatus: () => call<SyncStatus>("get_sync_status"),
-    onSyncStatus(listener) {
-      // `listen` resolves asynchronously; unsubscribing before it does still detaches.
-      const unlisten = listen<SyncStatus>("sync-status", (event) => listener(event.payload));
-      return () => {
-        void unlisten.then((stop) => stop());
-      };
-    },
+    onSyncStatus: (listener) => subscribe<SyncStatus>("sync-status", listener),
+
+    getNotificationStatus: () => call<NotificationStatus>("get_notification_status"),
+    onNotificationStatus: (listener) =>
+      subscribe<NotificationStatus>("notification-status", listener),
+    getAutostart: () => call<boolean>("get_autostart"),
+    setAutostart: (enabled) => call<boolean>("set_autostart", { enabled }),
   };
 }

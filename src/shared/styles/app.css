@@ -1006,6 +1006,40 @@ p {
   color: var(--text);
 }
 
+/* A tinted warning block (reminders paused, notifications blocked). */
+.notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: var(--tone-bg);
+  color: var(--tone-fg);
+  border: 1px solid var(--tone-dot);
+  padding: 12px 15px;
+  border-radius: 13px;
+  font-size: 13px;
+  margin-bottom: 16px;
+}
+
+.notice p {
+  max-width: 68ch;
+}
+
+.notice strong {
+  display: block;
+  font-size: 14px;
+}
+
+.notice .link {
+  color: inherit;
+  text-decoration: underline;
+}
+
+.setting-error {
+  color: var(--danger);
+}
+
 /* ----- settings ----- */
 
 .settings-grid {
