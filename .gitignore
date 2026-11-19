@@ -31,3 +31,6 @@ dist-ssr
 
 # Prebuilt OpenSSL for Android (scripts/android-openssl.sh)
 src-tauri/.android-openssl/
+
+# Brainstorming mockups (local only)
+.superpowers/

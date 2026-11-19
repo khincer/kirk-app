@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "kirk-app",
+  "productName": "daymark",
   "version": "0.1.0",
   "identifier": "com.kirk.organizer",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "kirk-app",
+        "title": "daymark",
         "width": 800,
         "height": 600,
         "visible": false

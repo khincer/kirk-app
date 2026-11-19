@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>daymark app icon</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@700;800&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root { --page:#0b0b0c; --ink:#111113; --tile:#18181a; --line:#2c2c30; --paper:#ece8e1; --muted:#a19c94; --sun:#e3392b; --sun-text:#ff6f60;
+          --serif:"Shippori Mincho",serif; --sans:"Zen Kaku Gothic New",system-ui,sans-serif; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--page); color:var(--paper); font-family:var(--sans); }
+  .wrap { max-width:1100px; margin:0 auto; padding:32px 24px 48px; }
+  h1 { font-family:var(--serif); font-size:26px; margin:0 0 6px; }
+  .lead { color:var(--muted); margin:0 0 28px; max-width:72ch; line-height:1.6; }
+  .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:16px; }
+  .opt { background:var(--tile); border:1px solid var(--line); border-radius:6px; padding:20px; display:flex; flex-direction:column; gap:16px; }
+  .opt.selected { border-color:var(--paper); }
+  .opt h2 { font-family:var(--serif); font-size:19px; margin:0; }
+  .opt p { color:var(--muted); margin:0; font-size:14px; line-height:1.55; }
+  svg.big, svg.round, svg.small { overflow:hidden; clip-path: inset(0 round 22%); }
+  svg.round { clip-path: circle(50%); }
+  .sizes { display:flex; align-items:flex-end; gap:18px; flex-wrap:wrap; }
+  .sizes figure { margin:0; text-align:center; font-size:11px; color:var(--muted); }
+  .sizes figcaption { margin-top:6px; }
+  .big { width:150px; height:150px; border-radius:34px; overflow:hidden; display:block; }
+  .round { width:64px; height:64px; border-radius:50%; overflow:hidden; display:block; }
+  .small { width:28px; height:28px; border-radius:7px; overflow:hidden; display:block; }
+  .light { background:#ece8e1; padding:10px; border-radius:8px; display:flex; gap:10px; align-items:center; }
+  .pick { margin-top:auto; font:500 14px var(--sans); color:var(--paper); background:transparent; border:1px solid var(--line); border-radius:4px; padding:10px 16px; cursor:pointer; min-height:44px; }
+  .pick:hover { border-color:var(--muted); }
+  .pick:focus-visible { outline:2px solid var(--sun-text); outline-offset:2px; }
+  .opt.selected .pick { background:var(--paper); color:var(--ink); }
+  @media (max-width:900px){ .grid{ grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <filter id="dry" x="-20%" y="-20%" width="140%" height="140%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.05 0.35" numOctaves="3" seed="3" result="n"/>
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="6"/>
+    </filter>
+    <filter id="grain"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="9"/><feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -1.6 1.1"/><feComposite in2="SourceGraphic" operator="in"/></filter>
+  </defs>
+  <!-- 1. Sun and stroke -->
+  <symbol id="ic-sun" viewBox="0 0 108 108">
+    <rect width="108" height="108" fill="#111113"/>
+    <path d="M24 70 C 40 65, 68 63, 86 66" stroke="#8c8a86" stroke-width="13" fill="none" stroke-linecap="round" filter="url(#dry)" opacity=".75"/>
+    <circle cx="58" cy="48" r="20" fill="#e3392b"/>
+  </symbol>
+  <!-- 2. Hanko seal with 日 -->
+  <symbol id="ic-seal" viewBox="0 0 108 108">
+    <rect width="108" height="108" fill="#111113"/>
+    <rect x="26" y="26" width="56" height="56" rx="9" fill="#e3392b"/>
+    <text x="54" y="70" text-anchor="middle" font-family="Shippori Mincho, serif" font-weight="800" font-size="44" fill="#111113">日</text>
+  </symbol>
+  <!-- 3. Day mark: sun with a vertical brush tick -->
+  <symbol id="ic-tick" viewBox="0 0 108 108">
+    <rect width="108" height="108" fill="#111113"/>
+    <circle cx="48" cy="54" r="22" fill="#e3392b"/>
+    <path d="M70 26 C 71 44, 70 64, 68 84" stroke="#ece8e1" stroke-width="9" fill="none" stroke-linecap="round" filter="url(#dry)"/>
+  </symbol>
+</svg>
+
+<div class="wrap">
+  <h1>App icon for daymark</h1>
+  <p class="lead">Three concepts in the Brush style, each shown large, as a round Android launcher icon, small in the taskbar or tray, and on a light background. Pick one and I will generate every size Windows and Android need from it.</p>
+
+  <div class="grid">
+    <section class="opt" data-choice="sun">
+      <h2>1. Sun and stroke</h2>
+      <p>The red sun over one dry-brush stroke, the same gesture as the date tile. Closest to your reference.</p>
+      <div class="sizes">
+        <figure><svg class="big"><use href="#ic-sun"/></svg><figcaption>Large</figcaption></figure>
+        <figure><svg class="round"><use href="#ic-sun"/></svg><figcaption>Launcher</figcaption></figure>
+        <figure><svg class="small"><use href="#ic-sun"/></svg><figcaption>Tray</figcaption></figure>
+      </div>
+      <div class="light"><svg class="round"><use href="#ic-sun"/></svg><svg class="small"><use href="#ic-sun"/></svg><span style="color:#111113;font-size:12px">On a light wallpaper</span></div>
+      <button class="pick" type="button" onclick="pick(this)">Choose this one</button>
+    </section>
+
+    <section class="opt" data-choice="seal">
+      <h2>2. Hanko seal, 日</h2>
+      <p>A red name seal carved with 日, which means both "day" and "sun": the mark of the day, daymark. Reads clearly even at tray size.</p>
+      <div class="sizes">
+        <figure><svg class="big"><use href="#ic-seal"/></svg><figcaption>Large</figcaption></figure>
+        <figure><svg class="round"><use href="#ic-seal"/></svg><figcaption>Launcher</figcaption></figure>
+        <figure><svg class="small"><use href="#ic-seal"/></svg><figcaption>Tray</figcaption></figure>
+      </div>
+      <div class="light"><svg class="round"><use href="#ic-seal"/></svg><svg class="small"><use href="#ic-seal"/></svg><span style="color:#111113;font-size:12px">On a light wallpaper</span></div>
+      <button class="pick" type="button" onclick="pick(this)">Choose this one</button>
+    </section>
+
+    <section class="opt" data-choice="tick">
+      <h2>3. Sun with a tick</h2>
+      <p>The sun beside one vertical paper-white brush mark, like ticking a day off. Simpler shapes, more abstract.</p>
+      <div class="sizes">
+        <figure><svg class="big"><use href="#ic-tick"/></svg><figcaption>Large</figcaption></figure>
+        <figure><svg class="round"><use href="#ic-tick"/></svg><figcaption>Launcher</figcaption></figure>
+        <figure><svg class="small"><use href="#ic-tick"/></svg><figcaption>Tray</figcaption></figure>
+      </div>
+      <div class="light"><svg class="round"><use href="#ic-tick"/></svg><svg class="small"><use href="#ic-tick"/></svg><span style="color:#111113;font-size:12px">On a light wallpaper</span></div>
+      <button class="pick" type="button" onclick="pick(this)">Choose this one</button>
+    </section>
+  </div>
+</div>
+<script>
+  function pick(btn) {
+    const opt = btn.closest('.opt');
+    document.querySelectorAll('.opt').forEach(o => o.classList.remove('selected'));
+    document.querySelectorAll('.opt .pick').forEach(b => b.textContent = 'Choose this one');
+    opt.classList.add('selected'); btn.textContent = 'Chosen';
+    if (typeof toggleSelect === 'function') toggleSelect(opt);
+  }
+</script>
+</body>
+</html>

@@ -1,4 +1,4 @@
 <resources>
-    <string name="app_name">"kirk-app"</string>
-    <string name="main_activity_title">"kirk-app"</string>
+    <string name="app_name">"daymark"</string>
+    <string name="main_activity_title">"daymark"</string>
 </resources>
