@@ -58,22 +58,6 @@
   --gray-fg: #46423c;
   --gray-bg: #ebe8e2;
   --gray-dot: #8f8a83;
-
-  /* Previous names, kept until every rule uses the new ones (plan Task 6). */
-  --font: var(--sans);
-  --bg: var(--page);
-  --bg-glow: var(--page);
-  --surface: var(--tile);
-  --surface-2: var(--tile-2);
-  --hover: var(--tile-2);
-  --control: var(--muted);
-  --accent: var(--text);
-  --accent-text: var(--text);
-  --accent-soft: var(--tile-2);
-  --primary-from: var(--primary);
-  --primary-to: var(--primary);
-  --shadow: none;
-  --shadow-modal: var(--shadow-dialog);
 }
 
 @media (prefers-color-scheme: dark) {

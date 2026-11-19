@@ -18,6 +18,7 @@ export function SettingsPage({ section }: { section: SettingsSection }) {
       <PageHeading
         eyebrow="Make it yours"
         title="Settings"
+        jp="設定"
         lead="Your account, notifications, categories and connected services."
       />
       <div className="grid settings-grid">

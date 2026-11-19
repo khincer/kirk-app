@@ -44,6 +44,7 @@ export function AgendaPage({ day }: { day: string | null }) {
     <PageHeading
       eyebrow="Your calendar"
       title="Agenda"
+      jp="予定"
       lead="Everything happening, organized around your life."
       action={
         <button
