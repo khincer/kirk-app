@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <!-- Android themed (monochrome) icon: the same sun and stroke in one colour; the launcher tints it. -->
-  <g transform="translate(512 512) scale(0.8) translate(-512 -540)" fill="#ffffff">
+  <g transform="translate(512 512) scale(0.72) translate(-521 -495)" fill="#ffffff">
     <path d="M168 668c40-18 96-30 168-38 92-10 190-14 290-12 76 2 146 8 214 20l18 4c6 10 4 22-6 30-30 8-70 12-118 14-60 2-128 6-196 10-78 4-160 10-232 18-58 6-104 10-130 4-14-6-20-18-18-30 2-10 4-16 10-20z"/>
     <path d="M200 710c70-10 150-16 240-18 90-2 180 0 262 6 54 4 96 10 126 18 4 8 0 16-10 18-40 2-96 2-160 0-80-2-170 0-258 4-74 4-142 8-196 6-12-6-14-16-4-34z" fill-opacity="0.6"/>
     <circle cx="540" cy="452" r="192"/>
