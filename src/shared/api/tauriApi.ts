@@ -1,0 +1,56 @@
+import { invoke } from "@tauri-apps/api/core";
+import {
+  ApiError,
+  type Category,
+  type CategoryInput,
+  type Conflict,
+  type ConflictKeep,
+  type ErrorCode,
+  type Item,
+  type ItemInput,
+  type ListQuery,
+  type OccurrencesQuery,
+  type OrganizerApi,
+} from "./types";
+
+/** Rust commands reject with `{ code, message }`; anything else is a transport failure. */
+function toApiError(err: unknown): ApiError {
+  if (err && typeof err === "object" && "code" in err && "message" in err) {
+    const { code, message } = err as { code: ErrorCode; message: string };
+    return new ApiError(code, message);
+  }
+  return new ApiError("storage", String(err));
+}
+
+async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return await invoke<T>(command, args);
+  } catch (err) {
+    throw toApiError(err);
+  }
+}
+
+/** Adapter over the Tauri commands in src-tauri/src/commands. */
+export function createTauriApi(currentZone: () => string): OrganizerApi {
+  return {
+    listItems: (query: ListQuery) =>
+      call<Item[]>("list_items", { query: { ...query, currentTz: currentZone() } }),
+    getItem: (id) => call<Item>("get_item", { id, currentTz: currentZone() }),
+    createItem: (input: ItemInput) =>
+      call<Item>("create_item", { input, currentTz: currentZone() }),
+    updateItem: (id, input) =>
+      call<Item>("update_item", { id, input, currentTz: currentZone() }),
+    setCompleted: (id, completed) =>
+      call<Item>("set_completed", { id, completed, currentTz: currentZone() }),
+    deleteItem: (id) => call<void>("delete_item", { id }),
+    nextOccurrences: (query: OccurrencesQuery) =>
+      call<string[]>("next_occurrences", { query: { ...query, currentTz: currentZone() } }),
+    listCategories: () => call<Category[]>("list_categories"),
+    createCategory: (input: CategoryInput) => call<Category>("create_category", { input }),
+    updateCategory: (id, input) => call<Category>("update_category", { id, input }),
+    deleteCategory: (id) => call<void>("delete_category", { id }),
+    listConflicts: () => call<Conflict[]>("list_conflicts"),
+    resolveConflict: (id: number, keep: ConflictKeep) =>
+      call<void>("resolve_conflict", { id, keep }),
+  };
+}

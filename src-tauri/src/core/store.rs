@@ -1,0 +1,1193 @@
+//! SQLite persistence with per-field revisions and a durable, idempotent outbox.
+//!
+//! Every local mutation runs in one transaction that writes the record, bumps
+//! the HLC revision of each changed field, appends one outbox entry per changed
+//! field and persists the clock, so a crash can never leave them out of step.
+
+use std::fmt;
+use std::path::Path;
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use chrono_tz::Tz;
+use rusqlite::types::{Type, Value};
+use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
+use uuid::Uuid;
+
+use super::domain::{
+    Category, CategoryField, FieldRevs, Item, ItemField, ItemKind, TimeMode, ValidationError,
+};
+use super::hlc::{Hlc, HlcClock};
+use super::merge::Conflict;
+
+mod remote;
+
+pub use remote::{ApplyReport, ConflictChoice, PushChange, RemoteFieldValue};
+
+/// Key for an encrypted database.
+///
+/// ENCRYPTION SEAM: the plan requires SQLCipher (`rusqlite` with
+/// `bundled-sqlcipher`). That build needs vendored OpenSSL, which needs Perl,
+/// which is not available yet. Until then, passing a key to [`Store::open`]
+/// fails with [`StoreError::EncryptionUnsupported`]; data is never silently
+/// stored in plaintext when encryption was requested.
+// TODO(sqlcipher): switch rusqlite to `bundled-sqlcipher-vendored-openssl` and
+// apply the key with `PRAGMA key` right after opening the connection.
+pub struct EncryptionKey {
+    #[allow(dead_code)] // Read once SQLCipher lands.
+    bytes: Vec<u8>,
+}
+
+impl EncryptionKey {
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        Self { bytes }
+    }
+}
+
+impl fmt::Debug for EncryptionKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("EncryptionKey(<redacted>)")
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("database encryption is not supported in this build yet (SQLCipher pending)")]
+    EncryptionUnsupported,
+    #[error("record not found: {0}")]
+    NotFound(Uuid),
+    #[error("record already exists: {0}")]
+    AlreadyExists(Uuid),
+    #[error("conflict not found: {0}")]
+    ConflictNotFound(i64),
+    #[error("conflict {0} has no field to resolve (recorded before sync tracking)")]
+    UnresolvableConflict(i64),
+    #[error("invalid remote data: {0}")]
+    InvalidRemote(String),
+    #[error(transparent)]
+    Validation(#[from] ValidationError),
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+}
+
+pub type StoreResult<T> = Result<T, StoreError>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RecordType {
+    Item,
+    Category,
+}
+
+impl RecordType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Item => "item",
+            Self::Category => "category",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [Self::Item, Self::Category]
+            .into_iter()
+            .find(|t| t.as_str() == s)
+    }
+}
+
+/// One pending field change waiting to be pushed to the server.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutboxEntry {
+    pub id: i64,
+    pub record_type: RecordType,
+    pub record_id: Uuid,
+    pub field: String,
+    pub rev: Hlc,
+    /// JSON-encoded field value.
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredConflict {
+    pub id: i64,
+    pub record_type: RecordType,
+    pub record_id: Uuid,
+    /// The field the conflict is about (`deleted` for delete-vs-edit).
+    /// `None` only for conflicts saved through [`Store::save_conflicts`].
+    pub field: Option<String>,
+    pub conflict: Conflict,
+}
+
+/// Ordered schema migrations; `PRAGMA user_version` records how many ran.
+const MIGRATIONS: &[&str] = &[
+    r#"
+CREATE TABLE categories (
+    id                    TEXT PRIMARY KEY NOT NULL,
+    name                  TEXT NOT NULL,
+    name_rev              TEXT,
+    default_time_mode     TEXT NOT NULL,
+    default_time_mode_rev TEXT,
+    deleted               INTEGER NOT NULL DEFAULT 0,
+    deleted_rev           TEXT
+);
+
+CREATE TABLE items (
+    id              TEXT PRIMARY KEY NOT NULL,
+    kind            TEXT NOT NULL,
+    kind_rev        TEXT,
+    title           TEXT NOT NULL,
+    title_rev       TEXT,
+    notes           TEXT,
+    notes_rev       TEXT,
+    category_id     TEXT,
+    category_id_rev TEXT,
+    starts_at       TEXT NOT NULL,
+    starts_at_rev   TEXT,
+    time_zone       TEXT NOT NULL,
+    time_zone_rev   TEXT,
+    time_mode       TEXT NOT NULL,
+    time_mode_rev   TEXT,
+    recurrence      TEXT,
+    recurrence_rev  TEXT,
+    completed       INTEGER NOT NULL DEFAULT 0,
+    completed_rev   TEXT,
+    deleted         INTEGER NOT NULL DEFAULT 0,
+    deleted_rev     TEXT
+);
+CREATE INDEX items_live_by_start ON items (deleted, starts_at);
+
+CREATE TABLE outbox (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    record_type TEXT NOT NULL,
+    record_id   TEXT NOT NULL,
+    field       TEXT NOT NULL,
+    rev         TEXT NOT NULL,
+    value       TEXT NOT NULL,
+    UNIQUE (record_id, field, rev)
+);
+
+-- Field revisions last acknowledged by the server (the merge base).
+CREATE TABLE base_revs (
+    record_id TEXT NOT NULL,
+    field     TEXT NOT NULL,
+    rev       TEXT NOT NULL,
+    PRIMARY KEY (record_id, field)
+);
+
+CREATE TABLE sync_state (
+    key   TEXT PRIMARY KEY NOT NULL,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE conflicts (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    record_id  TEXT NOT NULL,
+    detail     TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+"#,
+    r#"
+-- Sync conflicts know which field they block and what the server holds, so
+-- they can be resolved into a new edit whose base is the server revision.
+ALTER TABLE conflicts ADD COLUMN record_type  TEXT NOT NULL DEFAULT 'item';
+ALTER TABLE conflicts ADD COLUMN field        TEXT;
+ALTER TABLE conflicts ADD COLUMN remote_value TEXT;
+ALTER TABLE conflicts ADD COLUMN remote_rev   TEXT;
+CREATE UNIQUE INDEX conflicts_open_field ON conflicts (record_id, field)
+    WHERE field IS NOT NULL;
+
+-- Fields of records not known locally yet, held until every field arrived
+-- (a pull page or a push batch may split a record).
+CREATE TABLE remote_staging (
+    record_type TEXT NOT NULL,
+    record_id   TEXT NOT NULL,
+    field       TEXT NOT NULL,
+    value       TEXT NOT NULL,
+    rev         TEXT NOT NULL,
+    PRIMARY KEY (record_id, field)
+);
+"#,
+];
+
+const STATE_NODE_ID: &str = "node_id";
+const STATE_LAST_HLC: &str = "last_hlc";
+const STATE_SERVER_CURSOR: &str = "server_cursor";
+
+pub struct Store {
+    conn: Connection,
+    clock: HlcClock,
+}
+
+impl Store {
+    /// Opens (creating if needed) the database at `path` and runs migrations.
+    pub fn open(path: impl AsRef<Path>, key: Option<&EncryptionKey>) -> StoreResult<Self> {
+        if key.is_some() {
+            // See the ENCRYPTION SEAM on `EncryptionKey`.
+            return Err(StoreError::EncryptionUnsupported);
+        }
+        Self::init(Connection::open(path)?)
+    }
+
+    pub fn open_in_memory() -> StoreResult<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(mut conn: Connection) -> StoreResult<Self> {
+        migrate(&mut conn)?;
+        let node = match get_state(&conn, STATE_NODE_ID)? {
+            Some(node) => node,
+            None => {
+                let node = Uuid::new_v4().to_string();
+                put_state(&conn, STATE_NODE_ID, &node)?;
+                node
+            }
+        };
+        let clock = match get_state(&conn, STATE_LAST_HLC)? {
+            Some(last) => HlcClock::resume(Hlc {
+                node,
+                ..parse_hlc(&last)?
+            }),
+            None => HlcClock::new(node),
+        };
+        Ok(Self { conn, clock })
+    }
+
+    pub fn schema_version(&self) -> StoreResult<u32> {
+        Ok(self
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))?)
+    }
+
+    pub fn node_id(&self) -> &str {
+        &self.clock.last().node
+    }
+
+    fn tick(&mut self) -> Hlc {
+        self.clock.tick(Utc::now().timestamp_millis())
+    }
+
+    // ----- items -----
+
+    pub fn create_item(&mut self, item: &Item) -> StoreResult<Item> {
+        item.validate()?;
+        if self.get_item(item.id)?.is_some() {
+            return Err(StoreError::AlreadyExists(item.id));
+        }
+        let rev = self.tick();
+        let mut stored = item.clone();
+        stored.revs = FieldRevs::new();
+        for field in ItemField::ALL {
+            stored.revs.set(field, rev.clone());
+        }
+        let tx = self.conn.transaction()?;
+        write_item(&tx, &stored)?;
+        for field in ItemField::ALL {
+            let value = serde_json::to_string(&stored.field_value(field))?;
+            enqueue_outbox(
+                &tx,
+                RecordType::Item,
+                stored.id,
+                field.as_str(),
+                &rev,
+                &value,
+            )?;
+        }
+        put_state(&tx, STATE_LAST_HLC, &rev.to_sortable_string())?;
+        tx.commit()?;
+        Ok(stored)
+    }
+
+    /// Applies the field values of `item` to the stored record. Revisions on
+    /// `item` are ignored: the store assigns new ones to changed fields only.
+    pub fn update_item(&mut self, item: &Item) -> StoreResult<Item> {
+        item.validate()?;
+        let existing = self
+            .get_item(item.id)?
+            .ok_or(StoreError::NotFound(item.id))?;
+        let changed: Vec<ItemField> = ItemField::ALL
+            .into_iter()
+            .filter(|&f| existing.field_value(f) != item.field_value(f))
+            .collect();
+        if changed.is_empty() {
+            return Ok(existing);
+        }
+        let rev = self.tick();
+        let mut updated = existing;
+        for &field in &changed {
+            updated.set_field_value(item.field_value(field));
+            updated.revs.set(field, rev.clone());
+        }
+        let tx = self.conn.transaction()?;
+        write_item(&tx, &updated)?;
+        for field in changed {
+            let value = serde_json::to_string(&updated.field_value(field))?;
+            enqueue_outbox(
+                &tx,
+                RecordType::Item,
+                updated.id,
+                field.as_str(),
+                &rev,
+                &value,
+            )?;
+        }
+        put_state(&tx, STATE_LAST_HLC, &rev.to_sortable_string())?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    pub fn soft_delete_item(&mut self, id: Uuid) -> StoreResult<Item> {
+        let mut item = self.get_item(id)?.ok_or(StoreError::NotFound(id))?;
+        item.deleted = true;
+        self.update_item(&item)
+    }
+
+    /// Returns the item even if it is tombstoned.
+    pub fn get_item(&self, id: Uuid) -> StoreResult<Option<Item>> {
+        query_item(&self.conn, id)
+    }
+
+    /// Live (non-tombstoned) items ordered by `starts_at`.
+    pub fn list_items(&self) -> StoreResult<Vec<Item>> {
+        let sql = format!(
+            "SELECT {} FROM items WHERE deleted = 0 ORDER BY starts_at, id",
+            item_columns()
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let items = stmt
+            .query_map([], item_from_row)?
+            .collect::<Result<_, _>>()?;
+        Ok(items)
+    }
+
+    // ----- categories -----
+
+    pub fn create_category(&mut self, category: &Category) -> StoreResult<Category> {
+        category.validate()?;
+        if self.get_category(category.id)?.is_some() {
+            return Err(StoreError::AlreadyExists(category.id));
+        }
+        let rev = self.tick();
+        let mut stored = category.clone();
+        stored.revs = FieldRevs::new();
+        for field in CategoryField::ALL {
+            stored.revs.set(field, rev.clone());
+        }
+        let tx = self.conn.transaction()?;
+        write_category(&tx, &stored)?;
+        for field in CategoryField::ALL {
+            let value = stored.field_json(field).to_string();
+            enqueue_outbox(
+                &tx,
+                RecordType::Category,
+                stored.id,
+                field.as_str(),
+                &rev,
+                &value,
+            )?;
+        }
+        put_state(&tx, STATE_LAST_HLC, &rev.to_sortable_string())?;
+        tx.commit()?;
+        Ok(stored)
+    }
+
+    /// Applies the field values of `category`; revisions on it are ignored.
+    pub fn update_category(&mut self, category: &Category) -> StoreResult<Category> {
+        category.validate()?;
+        let existing = self
+            .get_category(category.id)?
+            .ok_or(StoreError::NotFound(category.id))?;
+        let changed: Vec<CategoryField> = CategoryField::ALL
+            .into_iter()
+            .filter(|&f| existing.field_json(f) != category.field_json(f))
+            .collect();
+        if changed.is_empty() {
+            return Ok(existing);
+        }
+        let rev = self.tick();
+        let mut updated = existing;
+        updated.name = category.name.clone();
+        updated.default_time_mode = category.default_time_mode;
+        updated.deleted = category.deleted;
+        for &field in &changed {
+            updated.revs.set(field, rev.clone());
+        }
+        let tx = self.conn.transaction()?;
+        write_category(&tx, &updated)?;
+        for field in changed {
+            let value = updated.field_json(field).to_string();
+            enqueue_outbox(
+                &tx,
+                RecordType::Category,
+                updated.id,
+                field.as_str(),
+                &rev,
+                &value,
+            )?;
+        }
+        put_state(&tx, STATE_LAST_HLC, &rev.to_sortable_string())?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    pub fn soft_delete_category(&mut self, id: Uuid) -> StoreResult<Category> {
+        let mut category = self.get_category(id)?.ok_or(StoreError::NotFound(id))?;
+        category.deleted = true;
+        self.update_category(&category)
+    }
+
+    pub fn get_category(&self, id: Uuid) -> StoreResult<Option<Category>> {
+        query_category(&self.conn, id)
+    }
+
+    /// Live (non-tombstoned) categories ordered by name.
+    pub fn list_categories(&self) -> StoreResult<Vec<Category>> {
+        let sql = format!(
+            "SELECT {} FROM categories WHERE deleted = 0 ORDER BY name, id",
+            category_columns()
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let categories = stmt
+            .query_map([], category_from_row)?
+            .collect::<Result<_, _>>()?;
+        Ok(categories)
+    }
+
+    // ----- outbox and sync state -----
+
+    pub fn pending_outbox_count(&self) -> StoreResult<u64> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get(0))?;
+        Ok(count as u64)
+    }
+
+    /// Oldest pending outbox entries first.
+    pub fn outbox_batch(&self, limit: usize) -> StoreResult<Vec<OutboxEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, record_type, record_id, field, rev, value FROM outbox ORDER BY id LIMIT ?1",
+        )?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let entries = stmt
+            .query_map([limit], |row| {
+                let record_type: String = row.get(1)?;
+                Ok(OutboxEntry {
+                    id: row.get(0)?,
+                    record_type: RecordType::parse(&record_type).ok_or_else(|| {
+                        conversion_error(1, format!("unknown record type {record_type}"))
+                    })?,
+                    record_id: parse_uuid(2, &row.get::<_, String>(2)?)?,
+                    field: row.get(3)?,
+                    rev: parse_hlc_col(4, &row.get::<_, String>(4)?)?,
+                    value: row.get(5)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(entries)
+    }
+
+    /// Removes acknowledged entries and records their revisions as the
+    /// server-acknowledged base revisions. Older entries for the same field
+    /// are removed too: the server now holds a newer value, so they are
+    /// superseded. Unknown ids are ignored, so a retried acknowledgement is
+    /// harmless.
+    pub fn ack_outbox(&mut self, ids: &[i64]) -> StoreResult<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut select =
+                tx.prepare("SELECT record_id, field, rev FROM outbox WHERE id = ?1")?;
+            // The server holds exactly the acknowledged revision, so the base
+            // is set unconditionally (even if a remote revision sorted higher).
+            let mut upsert_base = tx.prepare(
+                "INSERT INTO base_revs (record_id, field, rev) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (record_id, field) DO UPDATE SET rev = excluded.rev",
+            )?;
+            let mut delete =
+                tx.prepare("DELETE FROM outbox WHERE record_id = ?1 AND field = ?2 AND id <= ?3")?;
+            for id in ids {
+                let entry = select
+                    .query_row([id], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                        ))
+                    })
+                    .optional()?;
+                if let Some((record_id, field, rev)) = entry {
+                    upsert_base.execute(params![record_id, field, rev])?;
+                    delete.execute(params![record_id, field, id])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Base revisions last acknowledged by the server for an item.
+    pub fn item_base_revs(&self, id: Uuid) -> StoreResult<FieldRevs<ItemField>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT field, rev FROM base_revs WHERE record_id = ?1")?;
+        let mut revs = FieldRevs::new();
+        let rows = stmt.query_map([id.to_string()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                parse_hlc_col(1, &r.get::<_, String>(1)?)?,
+            ))
+        })?;
+        for row in rows {
+            let (field, rev) = row?;
+            if let Some(field) = ItemField::parse(&field) {
+                revs.set(field, rev);
+            }
+        }
+        Ok(revs)
+    }
+
+    pub fn server_cursor(&self) -> StoreResult<Option<String>> {
+        get_state(&self.conn, STATE_SERVER_CURSOR)
+    }
+
+    pub fn set_server_cursor(&mut self, cursor: &str) -> StoreResult<()> {
+        put_state(&self.conn, STATE_SERVER_CURSOR, cursor)
+    }
+
+    // ----- conflicts -----
+
+    pub fn save_conflicts(&mut self, record_id: Uuid, conflicts: &[Conflict]) -> StoreResult<()> {
+        let tx = self.conn.transaction()?;
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        for conflict in conflicts {
+            tx.execute(
+                "INSERT INTO conflicts (record_id, detail, created_at) VALUES (?1, ?2, ?3)",
+                params![record_id.to_string(), serde_json::to_string(conflict)?, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Open (unresolved) conflicts, oldest first.
+    pub fn list_conflicts(&self) -> StoreResult<Vec<StoredConflict>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, record_type, record_id, field, detail FROM conflicts ORDER BY id",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|(id, record_type, record_id, field, detail)| {
+                Ok(StoredConflict {
+                    id,
+                    record_type: RecordType::parse(&record_type).ok_or_else(|| {
+                        conversion_error(1, format!("unknown record type {record_type}"))
+                    })?,
+                    record_id: parse_uuid(2, &record_id)?,
+                    field,
+                    conflict: serde_json::from_str(&detail)?,
+                })
+            })
+            .collect()
+    }
+}
+
+fn migrate(conn: &mut Connection) -> StoreResult<()> {
+    let tx = conn.transaction()?;
+    let current: u32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    for (index, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", (index + 1) as u32)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn get_state(conn: &Connection, key: &str) -> StoreResult<Option<String>> {
+    Ok(conn
+        .query_row("SELECT value FROM sync_state WHERE key = ?1", [key], |r| {
+            r.get(0)
+        })
+        .optional()?)
+}
+
+fn put_state(conn: &Connection, key: &str, value: &str) -> StoreResult<()> {
+    conn.execute(
+        "INSERT INTO sync_state (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        [key, value],
+    )?;
+    Ok(())
+}
+
+/// Appends an outbox entry; returns `false` if the same
+/// `(record_id, field, rev)` key was already queued.
+fn enqueue_outbox(
+    conn: &Connection,
+    record_type: RecordType,
+    record_id: Uuid,
+    field: &str,
+    rev: &Hlc,
+    value: &str,
+) -> StoreResult<bool> {
+    let inserted = conn.execute(
+        "INSERT OR IGNORE INTO outbox (record_type, record_id, field, rev, value)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            record_type.as_str(),
+            record_id.to_string(),
+            field,
+            rev.to_sortable_string(),
+            value
+        ],
+    )?;
+    Ok(inserted == 1)
+}
+
+fn query_item(conn: &Connection, id: Uuid) -> StoreResult<Option<Item>> {
+    let sql = format!("SELECT {} FROM items WHERE id = ?1", item_columns());
+    Ok(conn
+        .query_row(&sql, [id.to_string()], item_from_row)
+        .optional()?)
+}
+
+fn query_category(conn: &Connection, id: Uuid) -> StoreResult<Option<Category>> {
+    let sql = format!(
+        "SELECT {} FROM categories WHERE id = ?1",
+        category_columns()
+    );
+    Ok(conn
+        .query_row(&sql, [id.to_string()], category_from_row)
+        .optional()?)
+}
+
+// ----- row encoding -----
+
+fn rev_column(field: &str) -> String {
+    format!("{field}_rev")
+}
+
+fn columns(fields: impl Iterator<Item = &'static str>) -> String {
+    let mut cols = vec!["id".to_owned()];
+    for field in fields {
+        cols.push(field.to_owned());
+        cols.push(rev_column(field));
+    }
+    cols.join(", ")
+}
+
+fn item_columns() -> String {
+    columns(ItemField::ALL.into_iter().map(ItemField::as_str))
+}
+
+fn category_columns() -> String {
+    columns(CategoryField::ALL.into_iter().map(CategoryField::as_str))
+}
+
+fn upsert(conn: &Connection, table: &str, cols: &str, values: Vec<Value>) -> StoreResult<()> {
+    let placeholders: Vec<String> = (1..=values.len()).map(|i| format!("?{i}")).collect();
+    let sql = format!(
+        "INSERT OR REPLACE INTO {table} ({cols}) VALUES ({})",
+        placeholders.join(", ")
+    );
+    conn.execute(&sql, params_from_iter(values))?;
+    Ok(())
+}
+
+fn rev_value(rev: Option<&Hlc>) -> Value {
+    rev.map_or(Value::Null, |r| Value::Text(r.to_sortable_string()))
+}
+
+fn opt_text(value: Option<String>) -> Value {
+    value.map_or(Value::Null, Value::Text)
+}
+
+fn format_instant(at: DateTime<Utc>) -> String {
+    // Fixed width so lexicographic order equals chronological order.
+    at.to_rfc3339_opts(SecondsFormat::Nanos, true)
+}
+
+fn item_field_value(item: &Item, field: ItemField) -> StoreResult<Value> {
+    Ok(match field {
+        ItemField::Kind => Value::Text(item.kind.as_str().to_owned()),
+        ItemField::Title => Value::Text(item.title.clone()),
+        ItemField::Notes => opt_text(item.notes.clone()),
+        ItemField::CategoryId => opt_text(item.category_id.map(|id| id.to_string())),
+        ItemField::StartsAt => Value::Text(format_instant(item.starts_at)),
+        ItemField::TimeZone => Value::Text(item.time_zone.name().to_owned()),
+        ItemField::TimeMode => Value::Text(item.time_mode.as_str().to_owned()),
+        ItemField::Recurrence => opt_text(
+            item.recurrence
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
+        ),
+        ItemField::Completed => Value::Integer(i64::from(item.completed)),
+        ItemField::Deleted => Value::Integer(i64::from(item.deleted)),
+    })
+}
+
+fn write_item(conn: &Connection, item: &Item) -> StoreResult<()> {
+    let mut values = vec![Value::Text(item.id.to_string())];
+    for field in ItemField::ALL {
+        values.push(item_field_value(item, field)?);
+        values.push(rev_value(item.revs.get(field)));
+    }
+    upsert(conn, "items", &item_columns(), values)
+}
+
+fn write_category(conn: &Connection, category: &Category) -> StoreResult<()> {
+    let mut values = vec![Value::Text(category.id.to_string())];
+    for field in CategoryField::ALL {
+        values.push(match field {
+            CategoryField::Name => Value::Text(category.name.clone()),
+            CategoryField::DefaultTimeMode => {
+                Value::Text(category.default_time_mode.as_str().to_owned())
+            }
+            CategoryField::Deleted => Value::Integer(i64::from(category.deleted)),
+        });
+        values.push(rev_value(category.revs.get(field)));
+    }
+    upsert(conn, "categories", &category_columns(), values)
+}
+
+// ----- row decoding -----
+
+fn conversion_error(column: usize, message: String) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(column, Type::Text, message.into())
+}
+
+fn column_index(row: &Row<'_>, name: &str) -> rusqlite::Result<usize> {
+    row.as_ref().column_index(name)
+}
+
+fn parse_uuid(column: usize, s: &str) -> rusqlite::Result<Uuid> {
+    Uuid::parse_str(s).map_err(|e| conversion_error(column, e.to_string()))
+}
+
+fn parse_hlc_col(column: usize, s: &str) -> rusqlite::Result<Hlc> {
+    s.parse()
+        .map_err(|e: super::hlc::ParseHlcError| conversion_error(column, e.to_string()))
+}
+
+fn parse_hlc(s: &str) -> StoreResult<Hlc> {
+    Ok(parse_hlc_col(0, s)?)
+}
+
+fn read_revs<F: Ord + Copy>(
+    row: &Row<'_>,
+    fields: impl IntoIterator<Item = F>,
+    name: fn(F) -> &'static str,
+) -> rusqlite::Result<FieldRevs<F>> {
+    let mut revs = FieldRevs::new();
+    for field in fields {
+        let column = rev_column(name(field));
+        if let Some(rev) = row.get::<_, Option<String>>(column.as_str())? {
+            revs.set(field, parse_hlc_col(column_index(row, &column)?, &rev)?);
+        }
+    }
+    Ok(revs)
+}
+
+fn parse_text<T>(
+    row: &Row<'_>,
+    name: &str,
+    parse: impl FnOnce(&str) -> Option<T>,
+) -> rusqlite::Result<T> {
+    let raw: String = row.get(name)?;
+    parse(&raw).ok_or_else(|| {
+        let index = column_index(row, name).unwrap_or(0);
+        conversion_error(index, format!("invalid value {raw:?} in column {name}"))
+    })
+}
+
+fn item_from_row(row: &Row<'_>) -> rusqlite::Result<Item> {
+    let recurrence = row
+        .get::<_, Option<String>>("recurrence")?
+        .map(|json| serde_json::from_str(&json))
+        .transpose()
+        .map_err(|e| {
+            conversion_error(column_index(row, "recurrence").unwrap_or(0), e.to_string())
+        })?;
+    let category_id = row
+        .get::<_, Option<String>>("category_id")?
+        .map(|s| parse_uuid(column_index(row, "category_id")?, &s))
+        .transpose()?;
+    Ok(Item {
+        id: parse_text(row, "id", |s| Uuid::parse_str(s).ok())?,
+        kind: parse_text(row, "kind", ItemKind::parse)?,
+        title: row.get("title")?,
+        notes: row.get("notes")?,
+        category_id,
+        starts_at: parse_text(row, "starts_at", |s| {
+            DateTime::parse_from_rfc3339(s)
+                .ok()
+                .map(|t| t.with_timezone(&Utc))
+        })?,
+        time_zone: parse_text(row, "time_zone", |s| s.parse::<Tz>().ok())?,
+        time_mode: parse_text(row, "time_mode", TimeMode::parse)?,
+        recurrence,
+        completed: row.get("completed")?,
+        deleted: row.get("deleted")?,
+        revs: read_revs(row, ItemField::ALL, ItemField::as_str)?,
+    })
+}
+
+fn category_from_row(row: &Row<'_>) -> rusqlite::Result<Category> {
+    Ok(Category {
+        id: parse_text(row, "id", |s| Uuid::parse_str(s).ok())?,
+        name: row.get("name")?,
+        default_time_mode: parse_text(row, "default_time_mode", TimeMode::parse)?,
+        deleted: row.get("deleted")?,
+        revs: read_revs(row, CategoryField::ALL, CategoryField::as_str)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::domain::{ItemFieldValue, ItemKind, TimeMode};
+    use crate::core::merge::FieldConflict;
+    use crate::core::recurrence::Recurrence;
+    use chrono::{TimeZone, Utc};
+
+    fn new_item(title: &str, day: u32) -> Item {
+        Item::new(
+            ItemKind::Reminder,
+            title,
+            Utc.with_ymd_and_hms(2026, 3, day, 9, 0, 0).unwrap(),
+            chrono_tz::Europe::Madrid,
+            TimeMode::Floating,
+        )
+        .unwrap()
+    }
+
+    fn full_item() -> Item {
+        let mut item = new_item("Dentist", 4);
+        item.kind = ItemKind::Event;
+        item.notes = Some("bring insurance card".into());
+        item.category_id = Some(Uuid::new_v4());
+        item.time_mode = TimeMode::Fixed;
+        item.recurrence = Some(Recurrence::monthly(31).unwrap());
+        item
+    }
+
+    #[test]
+    fn open_in_memory_runs_migrations() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len() as u32);
+        assert!(!store.node_id().is_empty());
+    }
+
+    #[test]
+    fn encryption_key_is_rejected_until_sqlcipher_lands() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = EncryptionKey::from_bytes(vec![7; 32]);
+        let err = Store::open(dir.path().join("db.sqlite"), Some(&key))
+            .err()
+            .unwrap();
+        assert!(matches!(err, StoreError::EncryptionUnsupported));
+        assert!(
+            !dir.path().join("db.sqlite").exists(),
+            "no plaintext file may be created"
+        );
+        assert_eq!(format!("{key:?}"), "EncryptionKey(<redacted>)");
+    }
+
+    #[test]
+    fn create_and_get_item_round_trips_every_field() {
+        let mut store = Store::open_in_memory().unwrap();
+        let item = full_item();
+        let stored = store.create_item(&item).unwrap();
+        let loaded = store.get_item(item.id).unwrap().unwrap();
+        assert_eq!(loaded, stored);
+        assert_eq!(loaded.title, "Dentist");
+        assert_eq!(loaded.recurrence, item.recurrence);
+        assert_eq!(loaded.time_zone, chrono_tz::Europe::Madrid);
+        for field in ItemField::ALL {
+            assert!(
+                loaded.revs.get(field).is_some(),
+                "missing rev for {field:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn create_enqueues_one_outbox_entry_per_field() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.create_item(&new_item("a", 1)).unwrap();
+        assert_eq!(
+            store.pending_outbox_count().unwrap(),
+            ItemField::ALL.len() as u64
+        );
+    }
+
+    #[test]
+    fn create_rejects_invalid_item_and_duplicates() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut bad = new_item("a", 1);
+        bad.title = " ".into();
+        assert!(matches!(
+            store.create_item(&bad),
+            Err(StoreError::Validation(_))
+        ));
+        assert_eq!(store.pending_outbox_count().unwrap(), 0);
+
+        let item = new_item("a", 1);
+        store.create_item(&item).unwrap();
+        assert!(
+            matches!(store.create_item(&item), Err(StoreError::AlreadyExists(id)) if id == item.id)
+        );
+    }
+
+    #[test]
+    fn update_bumps_only_changed_field_revisions() {
+        let mut store = Store::open_in_memory().unwrap();
+        let created = store.create_item(&new_item("a", 1)).unwrap();
+        let before = store.pending_outbox_count().unwrap();
+
+        let mut edited = created.clone();
+        edited.title = "b".into();
+        let updated = store.update_item(&edited).unwrap();
+
+        assert_eq!(updated.title, "b");
+        assert!(updated.revs.get(ItemField::Title) > created.revs.get(ItemField::Title));
+        assert_eq!(
+            updated.revs.get(ItemField::Notes),
+            created.revs.get(ItemField::Notes)
+        );
+        assert_eq!(store.pending_outbox_count().unwrap(), before + 1);
+        assert_eq!(store.get_item(created.id).unwrap().unwrap(), updated);
+    }
+
+    #[test]
+    fn update_without_changes_is_a_no_op() {
+        let mut store = Store::open_in_memory().unwrap();
+        let created = store.create_item(&new_item("a", 1)).unwrap();
+        let before = store.pending_outbox_count().unwrap();
+        assert_eq!(store.update_item(&created).unwrap(), created);
+        assert_eq!(store.pending_outbox_count().unwrap(), before);
+    }
+
+    #[test]
+    fn update_ignores_caller_supplied_revisions() {
+        let mut store = Store::open_in_memory().unwrap();
+        let created = store.create_item(&new_item("a", 1)).unwrap();
+        let mut forged = created.clone();
+        forged.revs = FieldRevs::new();
+        let updated = store.update_item(&forged).unwrap();
+        assert_eq!(updated.revs, created.revs);
+    }
+
+    #[test]
+    fn update_and_delete_unknown_item_fail_with_not_found() {
+        let mut store = Store::open_in_memory().unwrap();
+        let item = new_item("a", 1);
+        assert!(matches!(store.update_item(&item), Err(StoreError::NotFound(id)) if id == item.id));
+        assert!(matches!(
+            store.soft_delete_item(item.id),
+            Err(StoreError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn soft_deleted_items_are_tombstoned_and_hidden_from_list() {
+        let mut store = Store::open_in_memory().unwrap();
+        let keep = store.create_item(&new_item("keep", 2)).unwrap();
+        let gone = store.create_item(&new_item("gone", 1)).unwrap();
+        let before = store.pending_outbox_count().unwrap();
+
+        let deleted = store.soft_delete_item(gone.id).unwrap();
+        assert!(deleted.deleted);
+
+        let ids: Vec<Uuid> = store.list_items().unwrap().iter().map(|i| i.id).collect();
+        assert_eq!(ids, vec![keep.id]);
+        assert!(store.get_item(gone.id).unwrap().unwrap().deleted);
+        assert_eq!(store.pending_outbox_count().unwrap(), before + 1);
+    }
+
+    #[test]
+    fn list_items_is_ordered_by_start() {
+        let mut store = Store::open_in_memory().unwrap();
+        let late = store.create_item(&new_item("late", 20)).unwrap();
+        let early = store.create_item(&new_item("early", 3)).unwrap();
+        let ids: Vec<Uuid> = store.list_items().unwrap().iter().map(|i| i.id).collect();
+        assert_eq!(ids, vec![early.id, late.id]);
+    }
+
+    #[test]
+    fn categories_support_crud_and_tombstones() {
+        let mut store = Store::open_in_memory().unwrap();
+        let health = store
+            .create_category(&Category::new("Health", TimeMode::Floating).unwrap())
+            .unwrap();
+        let work = store
+            .create_category(&Category::new("Appointments", TimeMode::Fixed).unwrap())
+            .unwrap();
+        assert_eq!(store.pending_outbox_count().unwrap(), 6);
+
+        let mut renamed = health.clone();
+        renamed.name = "Medication".into();
+        let renamed = store.update_category(&renamed).unwrap();
+        assert!(renamed.revs.get(CategoryField::Name) > health.revs.get(CategoryField::Name));
+        assert_eq!(
+            renamed.revs.get(CategoryField::DefaultTimeMode),
+            health.revs.get(CategoryField::DefaultTimeMode)
+        );
+        assert_eq!(
+            store.get_category(health.id).unwrap().unwrap().name,
+            "Medication"
+        );
+
+        store.soft_delete_category(work.id).unwrap();
+        let names: Vec<String> = store
+            .list_categories()
+            .unwrap()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(names, vec!["Medication".to_owned()]);
+        assert!(store.get_category(work.id).unwrap().unwrap().deleted);
+    }
+
+    #[test]
+    fn outbox_insert_is_idempotent_per_record_field_and_rev() {
+        let store = Store::open_in_memory().unwrap();
+        let id = Uuid::new_v4();
+        let rev = Hlc {
+            wall_ms: 5,
+            counter: 0,
+            node: "n".into(),
+        };
+        assert!(enqueue_outbox(&store.conn, RecordType::Item, id, "title", &rev, "\"x\"").unwrap());
+        assert!(
+            !enqueue_outbox(&store.conn, RecordType::Item, id, "title", &rev, "\"x\"").unwrap()
+        );
+        assert_eq!(store.pending_outbox_count().unwrap(), 1);
+
+        let newer = Hlc { wall_ms: 6, ..rev };
+        assert!(
+            enqueue_outbox(&store.conn, RecordType::Item, id, "title", &newer, "\"y\"").unwrap()
+        );
+        assert_eq!(store.pending_outbox_count().unwrap(), 2);
+    }
+
+    #[test]
+    fn outbox_batch_and_ack_drain_queue_and_record_base_revisions() {
+        let mut store = Store::open_in_memory().unwrap();
+        let item = store.create_item(&new_item("a", 1)).unwrap();
+
+        let batch = store.outbox_batch(3).unwrap();
+        assert_eq!(batch.len(), 3);
+        assert!(batch.windows(2).all(|w| w[0].id < w[1].id));
+        assert!(
+            batch
+                .iter()
+                .all(|e| e.record_id == item.id && e.record_type == RecordType::Item)
+        );
+        let title = store
+            .outbox_batch(100)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.field == "title")
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<ItemFieldValue>(&title.value).unwrap(),
+            ItemFieldValue::Title("a".into())
+        );
+
+        let all: Vec<i64> = store
+            .outbox_batch(100)
+            .unwrap()
+            .iter()
+            .map(|e| e.id)
+            .collect();
+        store.ack_outbox(&all).unwrap();
+        assert_eq!(store.pending_outbox_count().unwrap(), 0);
+        // Acking again (a retried response) is harmless.
+        store.ack_outbox(&all).unwrap();
+
+        let base = store.item_base_revs(item.id).unwrap();
+        assert_eq!(base, item.revs);
+    }
+
+    #[test]
+    fn server_cursor_round_trips() {
+        let mut store = Store::open_in_memory().unwrap();
+        assert_eq!(store.server_cursor().unwrap(), None);
+        store.set_server_cursor("cursor-1").unwrap();
+        store.set_server_cursor("cursor-2").unwrap();
+        assert_eq!(store.server_cursor().unwrap().as_deref(), Some("cursor-2"));
+    }
+
+    #[test]
+    fn conflicts_are_stored_and_listed() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = Uuid::new_v4();
+        let conflict = Conflict::Field(FieldConflict {
+            field: ItemField::Title,
+            local_value: ItemFieldValue::Title("a".into()),
+            remote_value: ItemFieldValue::Title("b".into()),
+        });
+        store
+            .save_conflicts(id, std::slice::from_ref(&conflict))
+            .unwrap();
+        let listed = store.list_conflicts().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].record_id, id);
+        assert_eq!(listed[0].conflict, conflict);
+    }
+
+    #[test]
+    fn data_persists_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kirk.db");
+
+        let (item, category, node, last_rev) = {
+            let mut store = Store::open(&path, None).unwrap();
+            let category = store
+                .create_category(&Category::new("Health", TimeMode::Floating).unwrap())
+                .unwrap();
+            let mut item = full_item();
+            item.category_id = Some(category.id);
+            let item = store.create_item(&item).unwrap();
+            store.set_server_cursor("c-42").unwrap();
+            let last = item.revs.get(ItemField::Title).cloned().unwrap();
+            (item, category, store.node_id().to_owned(), last)
+        };
+
+        let mut store = Store::open(&path, None).unwrap();
+        assert_eq!(store.get_item(item.id).unwrap().unwrap(), item);
+        assert_eq!(store.get_category(category.id).unwrap().unwrap(), category);
+        assert_eq!(store.pending_outbox_count().unwrap(), 13);
+        assert_eq!(store.server_cursor().unwrap().as_deref(), Some("c-42"));
+        assert_eq!(store.node_id(), node);
+
+        // The clock resumes: new revisions sort after everything persisted.
+        let mut edited = item.clone();
+        edited.title = "after reopen".into();
+        let edited = store.update_item(&edited).unwrap();
+        assert!(edited.revs.get(ItemField::Title).unwrap() > &last_rev);
+    }
+
+    #[test]
+    fn migrations_are_idempotent_on_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kirk.db");
+        let item = {
+            let mut store = Store::open(&path, None).unwrap();
+            store.create_item(&new_item("a", 1)).unwrap()
+        };
+        for _ in 0..3 {
+            let store = Store::open(&path, None).unwrap();
+            assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len() as u32);
+            assert_eq!(store.list_items().unwrap(), vec![item.clone()]);
+        }
+    }
+}

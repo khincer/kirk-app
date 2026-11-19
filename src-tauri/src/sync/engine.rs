@@ -1,0 +1,389 @@
+//! One sync round: pull, push, settle rejections.
+
+use std::collections::HashSet;
+
+use super::transport::{ChangeKey, SyncTransport};
+use super::{SyncError, SyncResult};
+use crate::core::store::Store;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyncEngine {
+    /// Field values requested per pull page.
+    pub page_size: usize,
+    /// Field changes sent per push call.
+    pub push_batch_size: usize,
+}
+
+impl Default for SyncEngine {
+    fn default() -> Self {
+        Self {
+            page_size: 500,
+            push_batch_size: 200,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SyncReport {
+    /// Remote field values received.
+    pub pulled: usize,
+    /// Local changes the server accepted.
+    pub pushed: usize,
+    /// Local changes the server rejected for a stale base.
+    pub rejected: usize,
+    /// Conflicts opened during this round.
+    pub conflicts: usize,
+}
+
+impl SyncEngine {
+    /// Runs one sync round:
+    /// 1. pull every page since the cursor and apply it (the store persists
+    ///    the cursor in the same transaction as each page);
+    /// 2. push the outbox in batches, each change carrying its base revision;
+    /// 3. acknowledge accepted changes;
+    /// 4. if any change was rejected, pull again: the store turns each
+    ///    rejected change into an acknowledgement (server already holds the
+    ///    same value) or a conflict that holds it out of later pushes.
+    ///
+    /// Rejected entries are never deleted here; they stay in the outbox until
+    /// acknowledged or superseded by `Store::resolve_conflict`.
+    pub fn sync_once(
+        &self,
+        store: &mut Store,
+        transport: &dyn SyncTransport,
+    ) -> SyncResult<SyncReport> {
+        let mut report = SyncReport::default();
+        self.pull_all(store, transport, &mut report)?;
+        loop {
+            let batch = store.push_batch(self.push_batch_size)?;
+            if batch.is_empty() {
+                break;
+            }
+            let outcome = transport.push(&batch)?;
+            let accepted: HashSet<ChangeKey> = outcome.accepted.into_iter().collect();
+            let rejected: HashSet<ChangeKey> = outcome.rejected.into_iter().collect();
+            let accepted_ids: Vec<i64> = batch
+                .iter()
+                .filter(|change| accepted.contains(&ChangeKey::of(change)))
+                .map(|change| change.outbox_id)
+                .collect();
+            store.ack_outbox(&accepted_ids)?;
+            report.pushed += accepted_ids.len();
+            let rejected_count = batch
+                .iter()
+                .filter(|change| rejected.contains(&ChangeKey::of(change)))
+                .count();
+            report.rejected += rejected_count;
+            if rejected_count > 0 {
+                self.pull_all(store, transport, &mut report)?;
+            }
+            if accepted_ids.is_empty() {
+                // No progress: whatever is left is retried next round.
+                break;
+            }
+        }
+        Ok(report)
+    }
+
+    fn pull_all(
+        &self,
+        store: &mut Store,
+        transport: &dyn SyncTransport,
+        report: &mut SyncReport,
+    ) -> SyncResult<()> {
+        let page_size = self.page_size.max(1);
+        loop {
+            let cursor = match store.server_cursor()? {
+                Some(cursor) => cursor.parse::<i64>().map_err(|_| {
+                    SyncError::Protocol(format!("invalid stored cursor {cursor:?}"))
+                })?,
+                None => 0,
+            };
+            let page = transport.pull(cursor, page_size)?;
+            if page.iter().any(|v| v.server_seq <= cursor) {
+                return Err(SyncError::Protocol(
+                    "pull returned values at or before the cursor".into(),
+                ));
+            }
+            let applied = store.apply_remote(&page)?;
+            report.pulled += page.len();
+            report.conflicts += applied.conflicts;
+            if page.len() < page_size {
+                return Ok(());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::domain::{Item, ItemField, ItemFieldValue, ItemKind, TimeMode};
+    use crate::core::merge::{Conflict, Side};
+    use crate::core::store::{ConflictChoice, RecordType, RemoteFieldValue};
+    use crate::sync::memory::MemoryTransport;
+    use chrono::{TimeZone, Utc};
+
+    fn engine() -> SyncEngine {
+        SyncEngine::default()
+    }
+
+    fn new_item(title: &str) -> Item {
+        Item::new(
+            ItemKind::Reminder,
+            title,
+            Utc.with_ymd_and_hms(2026, 4, 1, 9, 0, 0).unwrap(),
+            chrono_tz::Europe::Madrid,
+            TimeMode::Fixed,
+        )
+        .unwrap()
+    }
+
+    /// Two devices that both hold `item`, fully synced through `server`.
+    fn two_synced_devices(server: &MemoryTransport) -> (Store, Store, Item) {
+        let mut a = Store::open_in_memory().unwrap();
+        let mut b = Store::open_in_memory().unwrap();
+        let item = a.create_item(&new_item("Pay rent")).unwrap();
+        engine().sync_once(&mut a, server).unwrap();
+        engine().sync_once(&mut b, server).unwrap();
+        assert_eq!(b.get_item(item.id).unwrap().unwrap().title, "Pay rent");
+        (a, b, item)
+    }
+
+    fn edit(store: &mut Store, id: uuid::Uuid, f: impl FnOnce(&mut Item)) {
+        let mut item = store.get_item(id).unwrap().unwrap();
+        f(&mut item);
+        store.update_item(&item).unwrap();
+    }
+
+    #[test]
+    fn first_sync_pushes_everything_and_second_device_receives_it() {
+        let server = MemoryTransport::new();
+        let (a, b, item) = two_synced_devices(&server);
+        assert_eq!(a.pending_outbox_count().unwrap(), 0);
+        assert_eq!(server.row_count(), ItemField::ALL.len());
+        let on_b = b.get_item(item.id).unwrap().unwrap();
+        assert_eq!(on_b, a.get_item(item.id).unwrap().unwrap());
+    }
+
+    #[test]
+    fn edits_to_different_fields_on_two_devices_merge() {
+        let server = MemoryTransport::new();
+        let (mut a, mut b, item) = two_synced_devices(&server);
+        edit(&mut a, item.id, |i| i.title = "Pay rent (March)".into());
+        edit(&mut b, item.id, |i| i.notes = Some("IBAN in email".into()));
+
+        engine().sync_once(&mut a, &server).unwrap();
+        let report = engine().sync_once(&mut b, &server).unwrap();
+        engine().sync_once(&mut a, &server).unwrap();
+
+        assert_eq!(report.conflicts, 0);
+        for store in [&a, &b] {
+            let merged = store.get_item(item.id).unwrap().unwrap();
+            assert_eq!(merged.title, "Pay rent (March)");
+            assert_eq!(merged.notes.as_deref(), Some("IBAN in email"));
+            assert!(store.list_conflicts().unwrap().is_empty());
+            assert_eq!(store.pending_outbox_count().unwrap(), 0);
+        }
+        assert_eq!(a.get_item(item.id).unwrap(), b.get_item(item.id).unwrap());
+    }
+
+    #[test]
+    fn same_field_edit_conflicts_on_second_device_and_resolution_pushes() {
+        let server = MemoryTransport::new();
+        let (mut a, mut b, item) = two_synced_devices(&server);
+        edit(&mut a, item.id, |i| i.title = "From A".into());
+        edit(&mut b, item.id, |i| i.title = "From B".into());
+
+        engine().sync_once(&mut a, &server).unwrap();
+        let report = engine().sync_once(&mut b, &server).unwrap();
+
+        assert_eq!(report.conflicts, 1);
+        assert_eq!(report.pushed, 0, "the conflicting change is held");
+        assert_eq!(b.get_item(item.id).unwrap().unwrap().title, "From B");
+        let conflict = b.list_conflicts().unwrap().remove(0);
+        assert!(matches!(
+            &conflict.conflict,
+            Conflict::Field(f) if f.field == ItemField::Title
+                && f.local_value == ItemFieldValue::Title("From B".into())
+                && f.remote_value == ItemFieldValue::Title("From A".into())
+        ));
+
+        b.resolve_conflict(conflict.id, ConflictChoice::Local)
+            .unwrap();
+        let report = engine().sync_once(&mut b, &server).unwrap();
+        assert_eq!((report.pushed, report.rejected), (1, 0));
+        assert_eq!(b.pending_outbox_count().unwrap(), 0);
+
+        engine().sync_once(&mut a, &server).unwrap();
+        assert_eq!(a.get_item(item.id).unwrap().unwrap().title, "From B");
+        assert!(a.list_conflicts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn delete_versus_edit_is_a_conflict_not_a_silent_loss() {
+        let server = MemoryTransport::new();
+        let (mut a, mut b, item) = two_synced_devices(&server);
+        a.soft_delete_item(item.id).unwrap();
+        edit(&mut b, item.id, |i| i.notes = Some("still needed".into()));
+
+        engine().sync_once(&mut a, &server).unwrap();
+        engine().sync_once(&mut b, &server).unwrap();
+
+        let on_b = b.get_item(item.id).unwrap().unwrap();
+        assert!(!on_b.deleted, "B keeps the edited record alive");
+        let conflicts = b.list_conflicts().unwrap();
+        assert_eq!(
+            conflicts[0].conflict,
+            Conflict::DeleteVsEdit {
+                deleted_side: Side::Remote,
+                edited_fields: vec![ItemField::Notes],
+            }
+        );
+
+        // Keeping the record pushes the undelete on top of the delete.
+        b.resolve_conflict(conflicts[0].id, ConflictChoice::Local)
+            .unwrap();
+        engine().sync_once(&mut b, &server).unwrap();
+        engine().sync_once(&mut a, &server).unwrap();
+        let on_a = a.get_item(item.id).unwrap().unwrap();
+        assert!(!on_a.deleted);
+        assert_eq!(on_a.notes.as_deref(), Some("still needed"));
+    }
+
+    #[test]
+    fn local_delete_versus_remote_edit_holds_the_delete_until_resolved() {
+        let server = MemoryTransport::new();
+        let (mut a, mut b, item) = two_synced_devices(&server);
+        edit(&mut a, item.id, |i| i.title = "Renamed".into());
+        b.soft_delete_item(item.id).unwrap();
+
+        engine().sync_once(&mut a, &server).unwrap();
+        engine().sync_once(&mut b, &server).unwrap();
+
+        let conflicts = b.list_conflicts().unwrap();
+        assert!(matches!(
+            conflicts[0].conflict,
+            Conflict::DeleteVsEdit {
+                deleted_side: Side::Local,
+                ..
+            }
+        ));
+        engine().sync_once(&mut a, &server).unwrap();
+        assert!(
+            !a.get_item(item.id).unwrap().unwrap().deleted,
+            "delete not pushed yet"
+        );
+
+        b.resolve_conflict(conflicts[0].id, ConflictChoice::Local)
+            .unwrap();
+        engine().sync_once(&mut b, &server).unwrap();
+        engine().sync_once(&mut a, &server).unwrap();
+        assert!(a.get_item(item.id).unwrap().unwrap().deleted);
+    }
+
+    #[test]
+    fn retry_after_dropped_ack_is_idempotent() {
+        let server = MemoryTransport::new();
+        let mut a = Store::open_in_memory().unwrap();
+        let item = a.create_item(&new_item("Once")).unwrap();
+
+        server.drop_next_push_response();
+        assert!(engine().sync_once(&mut a, &server).is_err());
+        assert_eq!(
+            a.pending_outbox_count().unwrap(),
+            ItemField::ALL.len() as u64
+        );
+        let seq_after_first_push = server.last_seq();
+
+        let report = engine().sync_once(&mut a, &server).unwrap();
+
+        assert_eq!(a.pending_outbox_count().unwrap(), 0);
+        assert_eq!(report.rejected, 0);
+        assert_eq!(server.row_count(), ItemField::ALL.len());
+        assert_eq!(
+            server.last_seq(),
+            seq_after_first_push,
+            "nothing written twice"
+        );
+        assert_eq!(a.item_base_revs(item.id).unwrap(), item.revs);
+    }
+
+    #[test]
+    fn pull_follows_pages_until_a_short_page() {
+        let server = MemoryTransport::new();
+        let mut a = Store::open_in_memory().unwrap();
+        let item = a.create_item(&new_item("Paged")).unwrap();
+        engine().sync_once(&mut a, &server).unwrap();
+
+        let mut b = Store::open_in_memory().unwrap();
+        let small = SyncEngine {
+            page_size: 3,
+            push_batch_size: 200,
+        };
+        let report = small.sync_once(&mut b, &server).unwrap();
+
+        assert_eq!(report.pulled, ItemField::ALL.len());
+        assert_eq!(
+            server.pull_calls().into_iter().skip(1).collect::<Vec<_>>(),
+            vec![(0, 3), (3, 3), (6, 3), (9, 3)]
+        );
+        assert_eq!(b.get_item(item.id).unwrap().unwrap().title, "Paged");
+    }
+
+    #[test]
+    fn cursor_is_persisted_across_restarts() {
+        let server = MemoryTransport::new();
+        let mut a = Store::open_in_memory().unwrap();
+        a.create_item(&new_item("Persisted")).unwrap();
+        engine().sync_once(&mut a, &server).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("b.db");
+        {
+            let mut b = Store::open(&path, None).unwrap();
+            engine().sync_once(&mut b, &server).unwrap();
+        }
+        let mut b = Store::open(&path, None).unwrap();
+        assert_eq!(
+            b.server_cursor().unwrap(),
+            Some(server.last_seq().to_string())
+        );
+        let calls_before = server.pull_calls().len();
+        let report = engine().sync_once(&mut b, &server).unwrap();
+        assert_eq!(report.pulled, 0);
+        assert_eq!(server.pull_calls()[calls_before].0, server.last_seq());
+    }
+
+    #[test]
+    fn stale_push_is_rejected_then_settled_by_pulling_again() {
+        let server = MemoryTransport::new();
+        let (mut a, _b, item) = two_synced_devices(&server);
+        edit(&mut a, item.id, |i| i.title = "Mine".into());
+        // Another device writes the same field between A's pull and push.
+        server.write_before_next_push(RemoteFieldValue {
+            record_type: RecordType::Item,
+            record_id: item.id,
+            field: "title".into(),
+            value: serde_json::to_value(ItemFieldValue::Title("Theirs".into())).unwrap(),
+            rev: crate::core::hlc::Hlc {
+                wall_ms: 4_000_000_000_000,
+                counter: 0,
+                node: "other".into(),
+            },
+            server_seq: 0,
+        });
+
+        let report = engine().sync_once(&mut a, &server).unwrap();
+
+        assert_eq!(report.rejected, 1);
+        assert_eq!(report.conflicts, 1);
+        assert_eq!(a.list_conflicts().unwrap().len(), 1);
+        assert_eq!(a.get_item(item.id).unwrap().unwrap().title, "Mine");
+        // Still pending but held: the next round does not push it again.
+        assert_eq!(a.pending_outbox_count().unwrap(), 1);
+        let pushes = server.push_calls();
+        engine().sync_once(&mut a, &server).unwrap();
+        assert_eq!(server.push_calls(), pushes);
+    }
+}
