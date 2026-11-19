@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  web:
+    name: UI tests and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: pnpm build
+
+  rust-windows:
+    name: Rust (Windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: src-tauri
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      # tauri::generate_context! needs the frontend dist folder to exist.
+      - run: New-Item -ItemType Directory -Force ../dist | Out-Null
+        shell: pwsh
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      # Supabase integration tests skip here; they run in the job below.
+      - run: cargo test
+
+  sync-integration:
+    name: SQL and sync integration (local Supabase)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Tauri system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev patchelf
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.118.0
+      # The local ports (547xx) sit inside Linux's ephemeral range, so on a
+      # busy runner another socket can already hold one ("address already in
+      # use"). CI moves them to 254xx, outside that range; local setups keep
+      # config.toml as is. Tests read the URL from `supabase status`.
+      - name: Use CI-only Supabase ports
+        run: |
+          sed -i -E 's/^(\s*(shadow_)?port\s*=\s*)547/\1254/' supabase/config.toml
+          grep -nE '^\s*(shadow_)?port\s*=' supabase/config.toml
+      - run: supabase start
+      - name: SQL tests (RLS, compare-and-set)
+        run: supabase test db
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: mkdir -p dist
+      - name: Rust integration tests against the local stack
+        working-directory: src-tauri
+        run: |
+          eval "$(supabase status --workdir .. -o env | grep -E '^(API_URL|ANON_KEY)=')"
+          export KIRK_SUPABASE_URL="$API_URL"
+          export KIRK_SUPABASE_ANON_KEY="$ANON_KEY"
+          export KIRK_REQUIRE_SUPABASE=1
+          cargo test --test supabase_sync --test live_sync
