@@ -356,6 +356,14 @@ describe("overview and agenda", () => {
     expect(within(week).getAllByText("1")).toHaveLength(7);
   });
 
+  it("marks today in the week tile without relying on colour", async () => {
+    await renderApp();
+    const week = await screen.findByRole("list", { name: "This week" });
+    const days = within(week).getAllByRole("listitem");
+    expect(days[0]).toHaveAttribute("aria-current", "date");
+    expect(days.filter((d) => d.hasAttribute("aria-current"))).toHaveLength(1);
+  });
+
   it("shows honest empty tiles with no data", async () => {
     await renderApp();
     expect(await screen.findByText("Your week is clear")).toBeInTheDocument();

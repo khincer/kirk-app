@@ -652,8 +652,17 @@ p {
   font-variant-numeric: tabular-nums;
 }
 
+/* Today: red and underlined, so it does not rely on colour alone. */
 .week-days .is-today .week-count {
   color: var(--sun-text);
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+
+.week-days .is-today .week-day {
+  color: var(--text);
+  font-weight: 700;
 }
 
 .tile-sync a {

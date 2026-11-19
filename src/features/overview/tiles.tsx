@@ -221,7 +221,11 @@ export function WeekTile({ days }: { days: DayCount[] }) {
     <Tile className="tile-week" title="This week" jp="今週">
       <ol className="week-days" aria-label="This week">
         {days.map((d) => (
-          <li key={d.date} className={d.isToday ? "is-today" : undefined}>
+          <li
+            key={d.date}
+            className={d.isToday ? "is-today" : undefined}
+            aria-current={d.isToday ? "date" : undefined}
+          >
             <span className="week-day">{d.weekday}</span>
             <span className="week-count">{d.count}</span>
             <span className="visually-hidden">{d.count === 1 ? " reminder" : " reminders"}</span>
