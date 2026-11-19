@@ -112,7 +112,7 @@ export function SignInScreen({ session, onSignedIn, sampleData }: Props) {
             <strong>Sync is not configured</strong>
             <p>
               This build has no Supabase project. Set <code>KIRK_SUPABASE_URL</code> and{" "}
-              <code>KIRK_SUPABASE_ANON_KEY</code>, then restart daymark.
+              <code>KIRK_SUPABASE_PUBLISHABLE_KEY</code> in <code>.env</code>, then rebuild daymark.
             </p>
           </div>
         )}

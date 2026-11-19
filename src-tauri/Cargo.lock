@@ -2174,9 +2174,12 @@ dependencies = [
  "chrono-tz",
  "getrandom 0.3.4",
  "iana-time-zone",
+ "jni 0.22.4",
  "keyring",
+ "ndk-context",
  "reqwest",
  "rusqlite",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "tauri",
@@ -2184,9 +2187,11 @@ dependencies = [
  "tauri-plugin-autostart",
  "tauri-plugin-notification",
  "tauri-plugin-opener",
+ "tauri-plugin-secure-store",
  "tauri-plugin-single-instance",
  "tempfile",
  "thiserror 2.0.21",
+ "time",
  "uuid",
  "windows-sys 0.61.2",
  "zeroize",
@@ -4419,6 +4424,19 @@ dependencies = [
  "url",
  "windows",
  "zbus 5.19.0",
+]
+
+[[package]]
+name = "tauri-plugin-secure-store"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+ "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]

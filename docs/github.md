@@ -91,8 +91,10 @@ GitHub App user tokens (otherwise HTTP 422), so the query names
 
 - The token is kept in its own secure-storage entry: Windows Credential
   Manager `com.kirk.organizer` / `github-token`, separate from the Supabase
-  session. On other platforms it is memory-only for now (connect again after
-  each launch). It is never written to SQLite or Supabase, and `Debug`
+  session. On Android it is the `github-token` entry of the secure-store
+  plugin, sealed with an Android Keystore key (`docs/android.md`). Other
+  desktop platforms (CI only) keep it in memory. It is never written to
+  SQLite or Supabase, and `Debug`
   output never shows tokens or the device code.
 - The cache is the `github_cache` table (migration 4), local only.
 - `github_disconnect` deletes the token and the cache.
@@ -129,6 +131,6 @@ build".
   App on an organization to see its repositories.
 - The repository list shows the 30 most recently updated; the review queue
   the 30 most recently updated pull requests. There is no paging yet.
-- Off Windows the token is not persisted yet.
+- On Linux/macOS (not shipped) the token is not persisted.
 - Browser development (`pnpm dev`) uses a simulated GitHub with sample data;
   the code there counts as entered after a few seconds.

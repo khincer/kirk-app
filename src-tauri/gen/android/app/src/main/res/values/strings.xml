@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">"kirk-app"</string>
+    <string name="main_activity_title">"kirk-app"</string>
+</resources>

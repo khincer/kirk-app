@@ -1,0 +1,6 @@
+# Android: libsqlite3-sys (bundled SQLCipher) links the static OpenSSL built by
+# scripts/android-openssl.sh. The variables are target-prefixed, so desktop
+# builds (which compile OpenSSL themselves) never see them.
+[env]
+AARCH64_LINUX_ANDROID_OPENSSL_DIR = { value = ".android-openssl/arm64-v8a", relative = true }
+X86_64_LINUX_ANDROID_OPENSSL_DIR = { value = ".android-openssl/x86_64", relative = true }

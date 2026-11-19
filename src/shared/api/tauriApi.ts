@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   ApiError,
+  type Capabilities,
   type Category,
   type CategoryInput,
   type Conflict,
@@ -91,6 +92,7 @@ export function createTauriApi(currentZone: () => string): OrganizerApi {
     getSyncStatus: () => call<SyncStatus>("get_sync_status"),
     onSyncStatus: (listener) => subscribe<SyncStatus>("sync-status", listener),
 
+    getCapabilities: () => call<Capabilities>("get_capabilities"),
     getNotificationStatus: () => call<NotificationStatus>("get_notification_status"),
     onNotificationStatus: (listener) =>
       subscribe<NotificationStatus>("notification-status", listener),

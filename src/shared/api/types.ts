@@ -167,6 +167,16 @@ export type SignOutMode = "sync_first" | "discard";
  */
 export type NotificationState = "running" | "paused" | "permission_denied" | "unsupported";
 
+/** What this build can do (`get_capabilities`, src-tauri/src/commands/notifications.rs). */
+export interface Capabilities {
+  /** Runs as a tray process: closing the window keeps it running. */
+  tray: boolean;
+  /** Has the "start at login" setting. */
+  autostart: boolean;
+  /** Reminders are scheduled with the OS and fire while the app is closed (Android). */
+  systemScheduledReminders: boolean;
+}
+
 export interface NotificationStatus {
   state: NotificationState;
   /** RFC 3339 instant of the next reminder or event, if any. */
@@ -274,6 +284,8 @@ export interface OrganizerApi {
   /** Calls `listener` on every sync status change; returns an unsubscribe function. */
   onSyncStatus(listener: (status: SyncStatus) => void): () => void;
 
+  /** Platform capabilities; the UI hides what the build does not have. */
+  getCapabilities(): Promise<Capabilities>;
   getNotificationStatus(): Promise<NotificationStatus>;
   /** Calls `listener` on every reminder scheduler status change; returns an unsubscribe function. */
   onNotificationStatus(listener: (status: NotificationStatus) => void): () => void;

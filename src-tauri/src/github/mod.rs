@@ -27,7 +27,9 @@ pub use service::{
     ConnectStart, GitHubData, GitHubService, GitHubServiceConfig, GitHubState, GitHubStatus,
     Sleeper, ThreadSleeper,
 };
-pub use tokens::{MemoryTokenStore, TokenStore, platform_token_store};
+#[cfg(not(target_os = "android"))]
+pub use tokens::platform_token_store;
+pub use tokens::{MemoryTokenStore, TokenStore, VaultTokenStore};
 
 use crate::core::store::StoreError;
 use crate::sync::SecretError;

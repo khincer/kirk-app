@@ -1,13 +1,15 @@
 # Local storage and encryption
 
 The local database is SQLite encrypted with SQLCipher (`rusqlite` with
-`bundled-sqlcipher-vendored-openssl`). Its key is 32 random bytes from the
+`bundled-sqlcipher-vendored-openssl` on desktop, `bundled-sqlcipher` plus a
+prebuilt static OpenSSL on Android). Its key is 32 random bytes from the
 OS CSPRNG, applied as a raw key (`PRAGMA key = "x'<64 hex>'"`, no
 passphrase derivation) as the first statement on every connection.
 
 Code: `src-tauri/src/core/store/protected.rs` (open, migration, recovery,
 sign-out reset), `src-tauri/src/core/keys.rs` (`EncryptionKey`, the
-`KeyStore` port), `src-tauri/src/keys.rs` (platform adapters).
+`KeyStore` port), `src-tauri/src/keys.rs` (platform adapters),
+`src-tauri/src/vault.rs` (the secure-storage port used on Android).
 
 ## Files
 
@@ -16,7 +18,7 @@ All in the app data directory (Windows: `%APPDATA%\com.kirk.organizer`):
 | File | What it is |
 | --- | --- |
 | `organizer.db` | The encrypted database. |
-| `organizer.key` | The database key, protected as described below. |
+| `organizer.key` | Windows: the database key, protected as described below. Android: none (the key is in the Keystore vault). |
 | `organizer.db.encrypting` | Only during a migration: the encrypted copy being written. |
 | `organizer.db.plaintext-backup` | Only during a migration: the plaintext original, until the encrypted copy opened. |
 | `organizer.key.tmp` | Only while the key is written (write, flush, rename). |
@@ -27,11 +29,26 @@ All in the app data directory (Windows: `%APPDATA%\com.kirk.organizer`):
   user, with app-specific entropy). Only the same Windows account on the same
   machine can unprotect it, so a copied `organizer.db` + `organizer.key` pair
   is useless elsewhere.
-- **Android (interim):** the key is stored **unprotected** in the app's
-  private data directory, so it is only as safe as the OS app sandbox. This
-  is a stopgap until the Android Keystore plugin exists
-  (`TODO(android-keystore)` in `src-tauri/src/keys.rs`). Android cannot be
-  built yet.
+- **Android:** the key is the `database-key` entry of the local
+  secure-store plugin (`src-tauri/plugins/secure-store`, adapter
+  `VaultKeyStore`). The plugin seals each value with AES-256-GCM under a key
+  generated inside the Android Keystore (non-exportable, hardware-backed
+  where the device has it), binds the entry name as authenticated data, and
+  keeps only the ciphertext in app-private `SharedPreferences`. There is no
+  `organizer.key` file. If the Keystore call fails, the start stops with
+  `StoreError::Key`; the key is never read from or written to a plaintext
+  file instead. The Supabase session and the GitHub token are separate
+  entries of the same store (`supabase-session`, `github-token`).
+- **Migration from the interim Android build:** earlier Android builds kept
+  the key unprotected in `organizer.key`. On the first start with the
+  Keystore, `VaultKeyStore` reads that file, stores the key in the vault,
+  reads it back, and only then deletes the file. If the vault write fails,
+  the file is kept and the start stops; the next start tries again.
+- **Backups:** Keystore keys never leave the device, so Android backup and
+  device-to-device transfer are disabled in the app manifest
+  (`allowBackup="false"`, `data_extraction_rules.xml`). A restored
+  ciphertext could not be decrypted.
+- **Other desktop platforms (CI only):** the key file, unprotected.
 
 `EncryptionKey` never prints its bytes (`Debug` is redacted) and zeroes them
 on drop.
@@ -113,7 +130,9 @@ SQLCipher builds a vendored OpenSSL, which needs Perl and a make tool
   short: very long paths break OpenSSL's `Configure` ("... is given as
   source ..., but is missing"); the default `src-tauri/target` is fine.
 - **Linux (CI):** `perl` and `make` are preinstalled on the runners.
-- **Android:** not built yet; the NDK build needs the same Perl.
+- **Android:** OpenSSL's Android build cannot run on a Windows host, so a
+  static OpenSSL is prebuilt in Docker (`scripts/android-openssl.ps1`) and
+  linked through `bundled-sqlcipher`; see `docs/android.md`.
 
 The first build compiles OpenSSL and takes several minutes; it is cached
 afterwards.
@@ -124,5 +143,10 @@ afterwards.
 `WrongKey` with the file unchanged, plaintext → encrypted migration
 (tables, rows, schema version, no plaintext left), every interrupted
 migration state, the sign-out reset (new key, new file, old key no longer
-opens it), the `KeyStore` fake, and on Windows a real DPAPI round trip.
+opens it), the `KeyStore` fake, on Windows a real DPAPI round trip, and the
+Android adapters (`VaultKeyStore`, `VaultSecretStore`, `VaultTokenStore`)
+against the in-memory `MemoryVault`: round trip, the interim key file
+migration (and a failed one keeping the file), and vault failures as errors
+with nothing written outside the vault. The Kotlin side is checked by hand
+(`docs/android.md`).
 Tests use temporary directories, never the real app data directory.

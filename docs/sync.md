@@ -162,7 +162,8 @@ platform refuses its size and re-obtained by refreshing).
 | platform | store |
 |----------|-------|
 | Windows | Windows Credential Manager via `keyring` (`windows-native`), one generic credential `com.kirk.organizer` / `supabase-session`, protected by DPAPI |
-| Android, others | memory only: every launch needs a sign-in. Android Keystore storage (a native Tauri plugin) is a later slice |
+| Android | the `supabase-session` entry of the local secure-store plugin: JSON sealed with a non-exportable AES-GCM key in the Android Keystore (`docs/android.md`); no size cap, so the access token is always kept |
+| other desktop (CI only) | memory only: every launch needs a sign-in |
 
 ## Live sync (`LiveSync`)
 

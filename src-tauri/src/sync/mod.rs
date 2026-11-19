@@ -32,7 +32,7 @@ pub use live::{LiveSync, LiveSyncConfig, SignOutError, SignOutMode, SyncState, S
 pub use schedule::{Cadence, RoundOutcome, Schedule};
 #[cfg(windows)]
 pub use secrets::KeyringBlob;
-pub use secrets::{MemorySecretStore, SecretError, SecretStore, StoredSession};
+pub use secrets::{MemorySecretStore, SecretError, SecretStore, StoredSession, VaultSecretStore};
 pub use session::{Identity, Restore, SessionManager};
 pub use supabase::SupabaseTransport;
 pub use transport::{ChangeKey, PushOutcome, SyncTransport};

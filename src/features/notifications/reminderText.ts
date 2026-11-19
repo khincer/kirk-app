@@ -24,7 +24,16 @@ function nextReminder(nextAt: string | null, now: Date, zone: string): string {
   return `Next reminder: ${formatInstant(nextAt, zone)}`;
 }
 
-export function describeReminders(status: NotificationStatus, now: Date, zone: string): ReminderSummary {
+/**
+ * `tray`: the build runs as a tray process (desktop); the "paused" advice
+ * then points at the tray icon, otherwise at reopening the app.
+ */
+export function describeReminders(
+  status: NotificationStatus,
+  now: Date,
+  zone: string,
+  tray = true,
+): ReminderSummary {
   const extra = status.message ? ` ${status.message}` : "";
   switch (status.state) {
     case "running":
@@ -40,7 +49,9 @@ export function describeReminders(status: NotificationStatus, now: Date, zone: s
         tone: "attention",
         title: "Reminders paused",
         detail:
-          "The reminder scheduler is not running, so alerts will not appear. Quit daymark from the tray icon and open it again." +
+          (tray
+            ? "The reminder scheduler is not running, so alerts will not appear. Quit daymark from the tray icon and open it again."
+            : "Reminders are not being scheduled, so new or changed ones may not appear. Close daymark and open it again.") +
           extra,
       };
     case "permission_denied":

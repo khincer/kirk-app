@@ -5,6 +5,7 @@
 
 import {
   ApiError,
+  type Capabilities,
   type Category,
   type CategoryInput,
   type Conflict,
@@ -68,6 +69,8 @@ export interface InMemoryOptions {
    * items and published after every change, like the Rust scheduler does.
    */
   reminders?: { state?: NotificationState; autostart?: boolean };
+  /** Simulated platform; defaults to the Windows desktop build. */
+  capabilities?: Capabilities;
   /** Simulates a project with email confirmation: new accounts must confirm before signing in. */
   emailConfirmation?: boolean;
   /**
@@ -606,6 +609,12 @@ export function createInMemoryApi(options: InMemoryOptions = {}): InMemoryApi {
     onSyncStatus(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+
+    async getCapabilities() {
+      return {
+        ...(options.capabilities ?? { tray: true, autostart: true, systemScheduledReminders: false }),
+      };
     },
 
     async getNotificationStatus() {

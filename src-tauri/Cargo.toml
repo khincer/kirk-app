@@ -23,9 +23,6 @@ tauri-plugin-opener = "2"
 tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# SQLCipher with a vendored OpenSSL. On Windows, OpenSSL's build needs a
-# native Perl (Strawberry Perl) and NASM; see docs/storage.md.
-rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }
 uuid = { version = "1.29.3", features = ["v4", "v5", "serde"] }
 chrono = { version = "0.4.45", features = ["serde"] }
 chrono-tz = { version = "0.10.4", features = ["serde"] }
@@ -37,13 +34,31 @@ iana-time-zone = "0.1.65"
 getrandom = "0.3.4"
 zeroize = "1.9.2"
 
-# Session storage in Windows Credential Manager. Other platforms keep the
-# session in memory for now (see src/sync/secrets.rs).
+# SQLCipher everywhere. Desktop builds compile OpenSSL from source (vendored);
+# Android links a static OpenSSL prebuilt by scripts/android-openssl.sh,
+# because OpenSSL's Android build cannot run on a Windows host
+# (see docs/android.md).
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher"] }
+# Database key, session and GitHub token sealed by the Android Keystore.
+tauri-plugin-secure-store = { path = "plugins/secure-store" }
+# Instants for the notification plugin's scheduled alarms.
+time = "0.3.55"
+# TLS: hand rustls-platform-verifier the JavaVM and Context (src/tls.rs).
+# Versions match the ones reqwest already pulls in (see Cargo.lock).
+rustls-platform-verifier = "0.7.1"
+jni = { version = "0.22.4", default-features = false }
+ndk-context = "0.1.1"
+
 # Tray process: one instance, optional start at login.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
 
+# Session and GitHub token in Windows Credential Manager (src/sync/secrets.rs).
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
 # DPAPI (CryptProtectData) protects the database key file.

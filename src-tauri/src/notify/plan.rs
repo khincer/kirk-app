@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, Utc};
 use chrono_tz::Tz;
 use uuid::Uuid;
 
@@ -163,6 +163,124 @@ pub fn plan(
         fired: due.into_iter().map(|(_, o)| o).collect(),
         next_at,
     }
+}
+
+/// How far ahead occurrences are handed to a platform scheduler (Android
+/// alarms), which fires them while the app is not running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    /// Occurrences in `(now, now + horizon]` are registered.
+    pub horizon: TimeDelta,
+    /// At most this many (the earliest), to stay far below the platform's
+    /// alarm limit.
+    pub max: usize,
+}
+
+impl Default for Window {
+    fn default() -> Self {
+        Self {
+            horizon: TimeDelta::days(14),
+            max: 50,
+        }
+    }
+}
+
+/// One occurrence to register with a platform scheduler.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upcoming {
+    /// Stable notification id ([`notification_id`]).
+    pub id: i32,
+    pub item_id: Uuid,
+    /// The occurrence date (how occurrences are identified).
+    pub date: NaiveDate,
+    pub at: DateTime<Utc>,
+    pub kind: ItemKind,
+    pub title: String,
+}
+
+/// The notification id of one occurrence: a 31-bit FNV-1a hash of the item
+/// id and the occurrence date, never 0. It only depends on those two, so
+/// registering the same occurrence again (after an edit, a sync round or a
+/// zone change) replaces its alarm. Do not change the formula: alarms
+/// registered by an older version would no longer be cancelled.
+pub fn notification_id(item_id: Uuid, date: NaiveDate) -> i32 {
+    const OFFSET: u32 = 0x811c_9dc5;
+    const PRIME: u32 = 0x0100_0193;
+    let days = date.num_days_from_ce().to_le_bytes();
+    let hash = item_id
+        .as_bytes()
+        .iter()
+        .chain(days.iter())
+        .fold(OFFSET, |hash, byte| {
+            (hash ^ u32::from(*byte)).wrapping_mul(PRIME)
+        });
+    // Masked to 31 bits, so the cast is lossless and the id positive.
+    match (hash & 0x7fff_ffff) as i32 {
+        0 => 1,
+        id => id,
+    }
+}
+
+/// The occurrences to register at `now`: every occurrence in the window
+/// that is not marked done, of items that are neither completed nor
+/// deleted, earliest first, at most `window.max`. Floating items resolve in
+/// `current_tz`, fixed items in their own zone. If two occurrences ever hash
+/// to the same id, only the earlier one is kept.
+pub fn upcoming(
+    items: &[Item],
+    now: DateTime<Utc>,
+    current_tz: Tz,
+    done: &HashSet<(Uuid, NaiveDate)>,
+    window: &Window,
+) -> Vec<Upcoming> {
+    let until = now + window.horizon;
+    let mut all = Vec::new();
+    for item in items.iter().filter(|i| !i.completed && !i.deleted) {
+        let mut after = now;
+        // At most `max` per item can make the cut.
+        let mut taken = 0;
+        while taken < window.max {
+            let Some(at) = next_occurrence(item, after, current_tz) else {
+                break;
+            };
+            if at > until {
+                break;
+            }
+            after = at;
+            let date = occurrence_date(item, at, current_tz);
+            if done.contains(&(item.id, date)) {
+                continue;
+            }
+            taken += 1;
+            all.push(Upcoming {
+                id: notification_id(item.id, date),
+                item_id: item.id,
+                date,
+                at,
+                kind: item.kind,
+                title: item.title.clone(),
+            });
+        }
+    }
+    all.sort_by_key(|u| (u.at, u.item_id));
+    let mut ids = HashSet::new();
+    all.retain(|u| ids.insert(u.id));
+    all.truncate(window.max);
+    all
+}
+
+/// Title and body of an upcoming occurrence, as shown when it fires.
+pub fn render_upcoming(upcoming: &Upcoming, tz: Tz) -> (String, String) {
+    render(
+        &Notice::Occurrence {
+            item_id: upcoming.item_id,
+            kind: upcoming.kind,
+            title: upcoming.title.clone(),
+            at: upcoming.at,
+            missed: false,
+        },
+        tz,
+    )
 }
 
 /// Title and body of a notice, with times in `tz`.
@@ -513,6 +631,141 @@ mod tests {
             plan.notices
                 .iter()
                 .all(|n| matches!(n, Notice::Occurrence { missed: true, .. }))
+        );
+    }
+
+    fn soon(items: &[Item], now: DateTime<Utc>, tz: Tz, window: Window) -> Vec<Upcoming> {
+        upcoming(items, now, tz, &HashSet::new(), &window)
+    }
+
+    fn week(max: usize) -> Window {
+        Window {
+            horizon: TimeDelta::days(7),
+            max,
+        }
+    }
+
+    #[test]
+    fn upcoming_lists_occurrences_inside_the_window_in_order() {
+        let pills = daily("Pills", utc(2026, 11, 1, 8, 0));
+        let call = reminder("Call", utc(2026, 11, 19, 7, 0));
+        let far = reminder("Far", utc(2026, 11, 26, 9, 0));
+        let past = reminder("Past", utc(2026, 11, 18, 9, 0));
+        let list = soon(
+            &[pills.clone(), call.clone(), far, past],
+            utc(2026, 11, 18, 10, 0),
+            UTC,
+            week(50),
+        );
+        let at: Vec<_> = list.iter().map(|u| (u.title.as_str(), u.at)).collect();
+        // Today's 08:00 is past; the window ends at Nov 25 10:00 (inclusive).
+        let mut expected = vec![("Call", utc(2026, 11, 19, 7, 0))];
+        expected.extend((19..=25).map(|d| ("Pills", utc(2026, 11, d, 8, 0))));
+        expected.sort_by_key(|(_, at)| *at);
+        assert_eq!(at, expected);
+        assert_eq!(list[0].item_id, call.id);
+        assert_eq!(list[1].date, nov(19));
+        assert_eq!(list[1].kind, ItemKind::Reminder);
+        assert_eq!(list[1].id, notification_id(pills.id, nov(19)));
+    }
+
+    #[test]
+    fn upcoming_stops_at_the_limit_keeping_the_earliest() {
+        let items = [
+            daily("A", utc(2026, 11, 1, 9, 0)),
+            daily("B", utc(2026, 11, 1, 8, 0)),
+            daily("C", utc(2026, 11, 1, 7, 0)),
+        ];
+        let list = soon(&items, utc(2026, 11, 18, 10, 0), UTC, week(5));
+        let titles: Vec<_> = list.iter().map(|u| u.title.as_str()).collect();
+        assert_eq!(titles, vec!["C", "B", "A", "C", "B"]);
+        assert!(soon(&items, utc(2026, 11, 18, 10, 0), UTC, week(0)).is_empty());
+    }
+
+    #[test]
+    fn upcoming_skips_done_occurrences_and_completed_or_deleted_items() {
+        let pills = daily("Pills", utc(2026, 11, 1, 8, 0));
+        let mut done_item = daily("Done", utc(2026, 11, 1, 8, 0));
+        done_item.completed = true;
+        let mut gone = reminder("Gone", utc(2026, 11, 19, 8, 0));
+        gone.deleted = true;
+        let done = HashSet::from([(pills.id, nov(19)), (pills.id, nov(21))]);
+        let list = upcoming(
+            &[pills, done_item, gone],
+            utc(2026, 11, 18, 10, 0),
+            UTC,
+            &done,
+            &week(50),
+        );
+        let dates: Vec<_> = list.iter().map(|u| u.date).collect();
+        assert_eq!(dates, vec![nov(20), nov(22), nov(23), nov(24), nov(25)]);
+    }
+
+    #[test]
+    fn upcoming_resolves_floating_in_the_current_zone_and_fixed_in_its_own() {
+        // Both authored at 08:00 in Madrid; the device is now in New York.
+        let mut floating = reminder("Floating", utc(2026, 11, 19, 7, 0));
+        floating.time_zone = Madrid;
+        floating.time_mode = TimeMode::Floating;
+        let mut fixed = reminder("Fixed", utc(2026, 11, 19, 7, 0));
+        fixed.time_zone = Madrid;
+        let items = [floating.clone(), fixed.clone()];
+        let list = soon(&items, utc(2026, 11, 18, 10, 0), New_York, week(50));
+        let at: Vec<_> = list.iter().map(|u| (u.title.as_str(), u.at)).collect();
+        assert_eq!(
+            at,
+            vec![
+                ("Fixed", utc(2026, 11, 19, 7, 0)),
+                // 08:00 New York.
+                ("Floating", utc(2026, 11, 19, 13, 0)),
+            ]
+        );
+        // The same occurrence date keeps the same id after the zone change,
+        // so re-registering replaces the alarm instead of adding one.
+        let before = soon(&items, utc(2026, 11, 18, 10, 0), Madrid, week(50));
+        let id =
+            |list: &[Upcoming], item: Uuid| list.iter().find(|u| u.item_id == item).unwrap().id;
+        assert_eq!(id(&before, floating.id), id(&list, floating.id));
+        assert_eq!(id(&before, fixed.id), id(&list, fixed.id));
+    }
+
+    #[test]
+    fn notification_ids_are_stable_positive_and_distinct() {
+        let item = Uuid::parse_str("6f1c1a52-5b7e-4a43-9d3e-2f0b7c1d9a10").unwrap();
+        let other = Uuid::parse_str("0b8e9d1f-1c2a-4f6b-8e3d-7a5c4b2e1f00").unwrap();
+        // Pinned: an id must not change between releases, or alarms
+        // registered by an older version could no longer be cancelled.
+        assert_eq!(notification_id(item, nov(18)), 606_171_723);
+        let mut seen = HashSet::new();
+        for id in [item, other] {
+            for offset in 0..366 {
+                let date = nov(1) + TimeDelta::days(offset);
+                let n = notification_id(id, date);
+                assert!(n > 0);
+                assert_eq!(n, notification_id(id, date));
+                assert!(seen.insert(n), "duplicate id {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn upcoming_ids_are_unique() {
+        let items: Vec<_> = (0..20)
+            .map(|h| daily("Many", utc(2026, 11, 1, h, 0)))
+            .collect();
+        let list = soon(&items, utc(2026, 11, 18, 0, 0), UTC, week(500));
+        assert_eq!(list.len(), 140);
+        let ids: HashSet<_> = list.iter().map(|u| u.id).collect();
+        assert_eq!(ids.len(), list.len());
+    }
+
+    #[test]
+    fn an_upcoming_occurrence_renders_like_an_on_time_notice() {
+        let item = reminder("Call mom", utc(2026, 11, 19, 9, 0));
+        let list = soon(&[item], utc(2026, 11, 18, 10, 0), UTC, week(50));
+        assert_eq!(
+            render_upcoming(&list[0], Madrid),
+            ("Call mom".into(), "Due at 10:00".into())
         );
     }
 
