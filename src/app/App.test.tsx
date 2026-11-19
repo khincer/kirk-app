@@ -77,6 +77,21 @@ beforeEach(() => {
   window.location.hash = "";
 });
 
+describe("navigation", () => {
+  it("shows the brand and no breadcrumb", async () => {
+    await renderApp();
+    expect(screen.getByRole("link", { name: "daymark" })).toHaveAttribute("href", "#/");
+    expect(screen.queryByText("Workspace")).not.toBeInTheDocument();
+  });
+
+  it("names every rail item for screen readers", async () => {
+    await renderApp();
+    for (const name of ["Overview", "Agenda", "Reminders", "GitHub", "Sync review", "Settings"]) {
+      expect(within(mainNav()).getByRole("link", { name: new RegExp(`^${name}`) })).toBeInTheDocument();
+    }
+  });
+});
+
 describe("reminder editor", () => {
   it("creates a reminder that shows up in today's list", async () => {
     const { user } = await renderApp();

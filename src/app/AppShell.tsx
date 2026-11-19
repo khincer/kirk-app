@@ -51,7 +51,7 @@ interface Props {
   children: ReactNode;
 }
 
-/** Sidebar and breadcrumb on wide screens, bottom bar under 760px. */
+/** Icon rail and top bar on wide screens, bottom icon bar under 760px. */
 export function AppShell({ route, conflictCount, dueCount, sampleData, children }: Props) {
   const { zone, now } = useEnv();
   const dateLine = new Intl.DateTimeFormat("en-US", {
@@ -67,48 +67,37 @@ export function AppShell({ route, conflictCount, dueCount, sampleData, children 
     return null;
   };
 
+  // The label stays in the accessible name (visually hidden); the tooltip repeats it for sighted users.
   const link = (l: NavLink) => (
-    <li key={l.page}>
+    <li key={l.page} className={l.page === "settings" ? "rail-end" : undefined}>
       <a href={l.href} aria-current={route.page === l.page ? "page" : undefined}>
         <Icon name={l.icon} />
-        <span>{l.label}</span> {badge(l.page)}
+        <span className="visually-hidden">{l.label}</span> {badge(l.page)}
+        <span className="rail-tip" aria-hidden="true">
+          {l.label}
+        </span>
       </a>
     </li>
   );
 
   return (
     <div className="shell">
-      <aside className="sidebar">
-        <a className="brand" href="#/">
+      <aside className="app-rail">
+        <a className="brand" href="#/" aria-label="daymark">
           <BrandMark />
-          daymark
         </a>
-        <nav aria-label="Main" className="sidebar-nav">
-          <p className="nav-label" id="nav-workspace">
-            Workspace
-          </p>
-          <ul className="nav" aria-labelledby="nav-workspace">
+        <nav aria-label="Main" className="rail-nav">
+          <ul className="nav">
             {WORKSPACE.map(link)}
+            {link(SETTINGS)}
           </ul>
-          <div className="sidebar-bottom">
-            <p className="nav-label" id="nav-preferences">
-              Preferences
-            </p>
-            <ul className="nav" aria-labelledby="nav-preferences">
-              {link(SETTINGS)}
-            </ul>
-            {sampleData && (
-              <p className="nav-note">Sample data in this browser. Changes are lost on reload.</p>
-            )}
-          </div>
         </nav>
       </aside>
 
       <div className="main">
         <header className="topbar">
-          <p className="crumb">
-            Workspace <span aria-hidden="true">/</span>{" "}
-            <strong>{PAGE_LABELS[route.page]}</strong>
+          <p className="topbar-title">
+            <span className="wordmark">daymark</span> {PAGE_LABELS[route.page]}
           </p>
           <div className="topbar-tools">
             <p className="topbar-date">{dateLine}</p>
@@ -118,6 +107,9 @@ export function AppShell({ route, conflictCount, dueCount, sampleData, children 
         <main className="page" key={route.page}>
           {children}
         </main>
+        {sampleData && (
+          <p className="sample-note">Sample data in this browser. Changes are lost on reload.</p>
+        )}
       </div>
 
       <nav className="mobile-nav" aria-label="Mobile">

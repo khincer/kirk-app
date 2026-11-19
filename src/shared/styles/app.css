@@ -20,7 +20,7 @@ html {
 body {
   margin: 0;
   min-height: 100vh;
-  background: radial-gradient(ellipse at 80% 0, var(--bg-glow), transparent 35%), var(--bg);
+  background: var(--page);
   color: var(--text);
 }
 
@@ -94,110 +94,135 @@ p {
 
 /* ----- shell ----- */
 
-.sidebar {
+/* Icon rail: 72px, brand sun on top, Settings pinned to the bottom. */
+.app-rail {
   position: fixed;
   inset: 0 auto 0 0;
-  width: 245px;
-  padding: 26px 19px 20px;
-  background: var(--surface);
+  width: 72px;
+  padding: 18px 0;
+  background: var(--page);
   border-right: 1px solid var(--line);
   display: flex;
   flex-direction: column;
+  align-items: center;
+  gap: 22px;
   z-index: 3;
-  overflow-y: auto;
 }
 
 .brand {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  padding: 0 9px 30px;
-  font-size: 19px;
-  font-weight: 760;
-  letter-spacing: -0.6px;
-  color: var(--text);
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius);
   text-decoration: none;
 }
 
-.sidebar-nav {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
+.app-rail .brand-mark {
+  width: 30px;
+  height: 30px;
 }
 
-.nav-label {
-  padding: 0 11px;
-  margin: 6px 0 9px;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.8px;
-  text-transform: uppercase;
+.rail-nav {
+  flex: 1;
+  display: flex;
+  width: 100%;
 }
 
 .nav {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: grid;
-  gap: 4px;
+  width: 100%;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.nav .rail-end {
+  margin-top: auto;
 }
 
 .nav a {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 44px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  color: var(--text-2);
-  font-size: 14px;
-  font-weight: 600;
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius);
+  color: var(--muted);
   text-decoration: none;
 }
 
-.nav a:hover {
-  background: var(--hover);
+.nav a .icon {
+  width: 22px;
+  height: 22px;
 }
 
+.nav a:hover {
+  color: var(--text);
+  background: var(--tile);
+}
+
+/* The active page: brighter icon on a raised tile, with a 2px line beside it (marks real state). */
 .nav a[aria-current="page"] {
-  background: var(--accent-soft);
-  color: var(--accent-text);
-  box-shadow: inset 3px 0 var(--accent);
+  color: var(--text);
+  background: var(--tile-2);
+}
+
+.nav a[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  left: -14px;
+  top: 10px;
+  bottom: 10px;
+  width: 2px;
+  background: var(--text);
 }
 
 .badge-count {
-  margin-left: auto;
-  min-width: 24px;
+  position: absolute;
+  top: 2px;
+  right: 1px;
+  min-width: 16px;
   text-align: center;
-  background: var(--accent-soft);
-  color: var(--accent-text);
-  font-size: 12px;
+  background: var(--line);
+  color: var(--text);
+  font-size: 11px;
   font-weight: 700;
-  padding: 2px 8px;
-  border-radius: 99px;
+  line-height: 1.3;
+  padding: 0 4px;
+  border-radius: 3px;
 }
 
-.nav a[aria-current="page"] .badge-count {
-  background: var(--surface);
-}
-
-.sidebar-bottom {
-  margin-top: auto;
-  padding-top: 20px;
-}
-
-.nav-note {
-  margin: 16px 8px 0;
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
-  color: var(--muted);
+/* The page name, shown beside an icon on hover and keyboard focus. */
+.rail-tip {
+  position: absolute;
+  left: 54px;
+  top: 50%;
+  transform: translateY(-50%);
+  white-space: nowrap;
+  background: var(--primary);
+  color: var(--on-primary);
   font-size: 12px;
+  font-weight: 500;
+  padding: 5px 8px;
+  border-radius: 3px;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.nav a:hover .rail-tip,
+.nav a:focus-visible .rail-tip {
+  opacity: 1;
 }
 
 .main {
-  margin-left: 245px;
-  padding: 27px 38px 52px;
+  margin-left: 72px;
+  padding: 24px 36px 52px;
   max-width: 1600px;
 }
 
@@ -206,32 +231,29 @@ p {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 28px;
+  margin-bottom: 24px;
   font-size: 13px;
   color: var(--muted);
 }
 
-.crumb strong {
+.topbar-title {
+  color: var(--text-2);
+}
+
+.wordmark {
+  font-family: var(--serif);
+  font-weight: 800;
+  font-size: 17px;
   color: var(--text);
+  margin-right: 10px;
 }
 
-.crumb span {
-  padding: 0 4px;
-}
-
-.page {
-  animation: page-in 0.2s ease;
-}
-
-@keyframes page-in {
-  from {
-    opacity: 0.5;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
+.sample-note {
+  margin-top: 32px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .mobile-nav {
@@ -1916,9 +1938,12 @@ p {
 }
 
 @media (max-width: 760px) {
-  .sidebar,
-  .topbar {
+  .app-rail,
+  .topbar-date {
     display: none;
+  }
+  .topbar {
+    margin-bottom: 16px;
   }
   .main {
     margin: 0;
@@ -2004,11 +2029,10 @@ p {
     position: fixed;
     inset: auto 0 0;
     display: block;
-    background: color-mix(in srgb, var(--surface) 92%, transparent);
+    background: var(--page);
     border-top: 1px solid var(--line);
     padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
     z-index: 5;
-    backdrop-filter: blur(14px);
   }
   .mobile-nav ul {
     list-style: none;
@@ -2027,11 +2051,16 @@ p {
     color: var(--muted);
     font-size: 12px;
     text-decoration: none;
-    border-radius: 10px;
+    border-radius: var(--radius);
+  }
+  .mobile-nav a .icon {
+    width: 22px;
+    height: 22px;
   }
   .mobile-nav a[aria-current="page"] {
-    color: var(--accent-text);
+    color: var(--text);
     font-weight: 700;
+    background: var(--tile-2);
   }
   .dot-count {
     position: absolute;
@@ -2039,9 +2068,9 @@ p {
     left: calc(50% + 6px);
     min-width: 18px;
     padding: 0 5px;
-    border-radius: 99px;
-    background: var(--accent-text);
-    color: var(--surface);
+    border-radius: 3px;
+    background: var(--line);
+    color: var(--text);
     font-size: 12px;
     line-height: 18px;
     font-weight: 700;
