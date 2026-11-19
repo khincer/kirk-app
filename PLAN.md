@@ -16,8 +16,10 @@ Build a private personal hub for Android and Windows, using Rust for app logic a
 ## Local Storage and Encryption
 - Encrypted SQLite (SQLCipher via `rusqlite` with bundled SQLCipher).
 - Database key is generated on first run and protected by the OS:
-  - Android: Android Keystore through a small native Tauri plugin.
-  - Windows: DPAPI.
+  - Android: Android Keystore through a small native Tauri plugin. Interim (until that plugin exists): the key is kept unprotected in the app's private data directory.
+  - Windows: DPAPI (key file next to the database).
+- A plaintext database from an older version is encrypted on first start without losing data; an inconsistent key/database state stops the start instead of creating an empty database.
+- Build requirement: SQLCipher builds a vendored OpenSSL, which needs a native Perl (Strawberry Perl on Windows, not the Git Bash/MSYS Perl) plus `make` on Linux (MSVC's `nmake` on Windows); NASM is optional on Windows (faster assembly code). See `docs/storage.md`.
 - The GitHub credential is stored separately in the same OS-protected storage, never in the database or in Supabase.
 
 ## Sync (Supabase)
@@ -52,7 +54,7 @@ Build a private personal hub for Android and Windows, using Rust for app logic a
 
 ## Sign-Out
 - If the outbox has pending changes, show the count and offer: sync now, or discard them explicitly.
-- After sign-out, wipe the local database, the database key, cached GitHub data, and the GitHub credential.
+- After sign-out, wipe the local database, the database key, cached GitHub data, and the GitHub credential. The database file and key are deleted and replaced with a new file and a new key (`docs/storage.md`).
 
 ## UI
 - Visual inspiration only: Soft UI dashboard style (card-based overview, clear navigation, responsive layouts). Do not import its component stack.

@@ -35,6 +35,10 @@ jobs:
   rust-windows:
     name: Rust (Windows)
     runs-on: windows-latest
+    env:
+      # SQLCipher's vendored OpenSSL needs a native Perl; the runner ships
+      # Strawberry Perl (the MSYS Perl from Git Bash breaks Configure).
+      OPENSSL_SRC_PERL: C:\Strawberry\perl\bin\perl.exe
     defaults:
       run:
         working-directory: src-tauri

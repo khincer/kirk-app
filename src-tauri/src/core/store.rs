@@ -4,7 +4,6 @@
 //! the HLC revision of each changed field, appends one outbox entry per changed
 //! field and persists the clock, so a crash can never leave them out of step.
 
-use std::fmt;
 use std::path::Path;
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -19,40 +18,32 @@ use super::domain::{
 use super::hlc::{Hlc, HlcClock};
 use super::merge::Conflict;
 
+mod protected;
 mod remote;
 
+pub use protected::{BACKUP_SUFFIX, EXPORT_SUFFIX};
 pub use remote::{ApplyReport, ConflictChoice, PushChange, RemoteFieldValue};
 
-/// Key for an encrypted database.
-///
-/// ENCRYPTION SEAM: the plan requires SQLCipher (`rusqlite` with
-/// `bundled-sqlcipher`). That build needs vendored OpenSSL, which needs Perl,
-/// which is not available yet. Until then, passing a key to [`Store::open`]
-/// fails with [`StoreError::EncryptionUnsupported`]; data is never silently
-/// stored in plaintext when encryption was requested.
-// TODO(sqlcipher): switch rusqlite to `bundled-sqlcipher-vendored-openssl` and
-// apply the key with `PRAGMA key` right after opening the connection.
-pub struct EncryptionKey {
-    #[allow(dead_code)] // Read once SQLCipher lands.
-    bytes: Vec<u8>,
-}
-
-impl EncryptionKey {
-    pub fn from_bytes(bytes: Vec<u8>) -> Self {
-        Self { bytes }
-    }
-}
-
-impl fmt::Debug for EncryptionKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("EncryptionKey(<redacted>)")
-    }
-}
+pub use super::keys::EncryptionKey;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
-    #[error("database encryption is not supported in this build yet (SQLCipher pending)")]
-    EncryptionUnsupported,
+    /// The key does not decrypt the database (or the file is not a
+    /// database). Nothing was written to the file.
+    #[error("the database could not be decrypted with the stored key")]
+    WrongKey,
+    /// The database files and the key do not fit together (for example an
+    /// encrypted database without a key). Nothing was deleted.
+    #[error("the local database files are in an unexpected state: {0}")]
+    FileState(String),
+    /// Encrypting a plaintext database produced a copy that does not match
+    /// the original; the original was kept.
+    #[error("encrypting the local database failed verification: {0}")]
+    Migration(String),
+    #[error(transparent)]
+    Key(#[from] super::keys::KeyError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
     #[error("record not found: {0}")]
     NotFound(Uuid),
     #[error("record already exists: {0}")]
@@ -246,16 +237,25 @@ const GITHUB_SNAPSHOT: &str = "snapshot";
 pub struct Store {
     conn: Connection,
     clock: HlcClock,
+    /// Set for a store opened with [`Store::open_protected`]: its file and
+    /// key are replaced on [`Store::wipe_all`].
+    protected: Option<protected::Protected>,
 }
 
 impl Store {
     /// Opens (creating if needed) the database at `path` and runs migrations.
+    ///
+    /// With a key the file is SQLCipher-encrypted: the key is applied first
+    /// and checked before anything is written, so a wrong key fails with
+    /// [`StoreError::WrongKey`] and leaves the file as it was. Without a key
+    /// the file is plaintext (tests only; the app uses
+    /// [`Store::open_protected`]).
     pub fn open(path: impl AsRef<Path>, key: Option<&EncryptionKey>) -> StoreResult<Self> {
-        if key.is_some() {
-            // See the ENCRYPTION SEAM on `EncryptionKey`.
-            return Err(StoreError::EncryptionUnsupported);
+        let conn = Connection::open(path)?;
+        if let Some(key) = key {
+            apply_key(&conn, key)?;
         }
-        Self::init(Connection::open(path)?)
+        Self::init(conn)
     }
 
     pub fn open_in_memory() -> StoreResult<Self> {
@@ -279,7 +279,11 @@ impl Store {
             }),
             None => HlcClock::new(node),
         };
-        Ok(Self { conn, clock })
+        Ok(Self {
+            conn,
+            clock,
+            protected: None,
+        })
     }
 
     pub fn schema_version(&self) -> StoreResult<u32> {
@@ -637,6 +641,10 @@ impl Store {
     /// sync state (cursor, owner, clock), the notification log and the
     /// GitHub cache, then compacts the file so deleted
     /// pages do not linger on disk. The device gets a new HLC node id.
+    ///
+    /// A store opened with [`Store::open_protected`] then also deletes its
+    /// database file and key and continues in place with a new key and a
+    /// new, empty file (PLAN.md "Sign-Out").
     pub fn wipe_all(&mut self) -> StoreResult<()> {
         let node = Uuid::new_v4().to_string();
         let tx = self.conn.transaction()?;
@@ -656,7 +664,8 @@ impl Store {
         tx.commit()?;
         self.clock = HlcClock::new(node);
         self.conn.execute_batch("VACUUM")?;
-        Ok(())
+        // A protected store also starts over with a new file and key.
+        self.reset_protected_files()
     }
 
     // ----- notification log (local only, not synced) -----
@@ -795,6 +804,34 @@ impl Store {
                 })
             })
             .collect()
+    }
+}
+
+/// Applies `key` as the first statement on `conn` and checks that it
+/// decrypts the file by reading the schema. Reads only, so a wrong key
+/// leaves the file as it was.
+pub(super) fn apply_key(conn: &Connection, key: &EncryptionKey) -> StoreResult<()> {
+    let cipher: Option<String> = conn
+        .query_row("PRAGMA cipher_version", [], |r| r.get(0))
+        .optional()?;
+    if cipher.is_none() {
+        return Err(StoreError::FileState(
+            "this build has no SQLCipher; refusing to store data unencrypted".into(),
+        ));
+    }
+    let statement = zeroize::Zeroizing::new(format!(
+        "PRAGMA key = \"{}\";",
+        key.raw_key_literal().as_str()
+    ));
+    conn.execute_batch(&statement)?;
+    match conn.query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    }) {
+        Ok(_) => Ok(()),
+        Err(err) if err.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) => {
+            Err(StoreError::WrongKey)
+        }
+        Err(err) => Err(err.into()),
     }
 }
 
@@ -1161,19 +1198,49 @@ mod tests {
         assert!(!store.node_id().is_empty());
     }
 
+    fn test_key(byte: u8) -> EncryptionKey {
+        EncryptionKey::from_bytes([byte; 32])
+    }
+
     #[test]
-    fn encryption_key_is_rejected_until_sqlcipher_lands() {
+    fn encrypted_file_has_no_plaintext_and_needs_the_key() {
         let dir = tempfile::tempdir().unwrap();
-        let key = EncryptionKey::from_bytes(vec![7; 32]);
-        let err = Store::open(dir.path().join("db.sqlite"), Some(&key))
-            .err()
-            .unwrap();
-        assert!(matches!(err, StoreError::EncryptionUnsupported));
+        let path = dir.path().join("db.sqlite");
+        {
+            let mut store = Store::open(&path, Some(&test_key(7))).unwrap();
+            store.create_item(&new_item("Secret dentist", 4)).unwrap();
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(!bytes.starts_with(b"SQLite format 3"));
         assert!(
-            !dir.path().join("db.sqlite").exists(),
-            "no plaintext file may be created"
+            !bytes
+                .windows(b"Secret dentist".len())
+                .any(|w| w == b"Secret dentist"),
+            "item title is visible in the file"
         );
-        assert_eq!(format!("{key:?}"), "EncryptionKey(<redacted>)");
+        assert!(Store::open(&path, None).is_err());
+
+        let store = Store::open(&path, Some(&test_key(7))).unwrap();
+        assert_eq!(store.list_items().unwrap()[0].title, "Secret dentist");
+    }
+
+    #[test]
+    fn wrong_key_is_reported_and_leaves_the_file_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        {
+            let mut store = Store::open(&path, Some(&test_key(7))).unwrap();
+            store.create_item(&new_item("Private", 4)).unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+        let err = Store::open(&path, Some(&test_key(8))).err().unwrap();
+        assert!(matches!(err, StoreError::WrongKey), "got {err:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        // A plaintext database opened with a key is not decryptable either.
+        let plain = dir.path().join("plain.sqlite");
+        Store::open(&plain, None).unwrap();
+        let err = Store::open(&plain, Some(&test_key(7))).err().unwrap();
+        assert!(matches!(err, StoreError::WrongKey), "got {err:?}");
     }
 
     #[test]
