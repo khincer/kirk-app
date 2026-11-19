@@ -19,6 +19,15 @@ use crate::core::store::{PushChange, RecordType, RemoteFieldValue};
 
 const PULL_COLUMNS: &str = "record_type,record_id,field,value,rev,server_seq";
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// Fail fast when the server is unreachable, so offline is detected quickly.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(crate) fn http_client() -> SyncResult<Client> {
+    Ok(Client::builder()
+        .timeout(TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .build()?)
+}
 
 pub struct SupabaseTransport {
     http: Client,
@@ -44,7 +53,7 @@ impl SupabaseTransport {
         access_token: impl Into<String>,
     ) -> SyncResult<Self> {
         Ok(Self {
-            http: Client::builder().timeout(TIMEOUT).build()?,
+            http: http_client()?,
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             api_key: api_key.into(),
             access_token: access_token.into(),
@@ -54,6 +63,15 @@ impl SupabaseTransport {
     /// Swaps in a refreshed access token.
     pub fn set_access_token(&mut self, access_token: impl Into<String>) {
         self.access_token = access_token.into();
+    }
+
+    /// A transport without a token yet; [`super::AuthedTransport`] sets one
+    /// before every call.
+    pub fn unauthenticated(
+        base_url: impl Into<String>,
+        api_key: impl Into<String>,
+    ) -> SyncResult<Self> {
+        Self::new(base_url, api_key, String::new())
     }
 
     fn authorized(&self, request: RequestBuilder) -> RequestBuilder {
@@ -120,18 +138,61 @@ fn key(wire: WireKey) -> SyncResult<ChangeKey> {
     })
 }
 
-/// Turns a non-2xx response into [`SyncError::Http`].
-pub(crate) fn check(response: Response) -> SyncResult<Response> {
+/// Which side of the API a response came from: the Auth API reports bad
+/// credentials as 400/422, the Data API only uses 401/403 for auth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Api {
+    Auth,
+    Data,
+}
+
+/// Turns a non-2xx response into a classified [`SyncError`]:
+/// 5xx and 429 are [`SyncError::Server`], rejected credentials or tokens are
+/// [`SyncError::Auth`], anything else is [`SyncError::Http`].
+pub(crate) fn check(response: Response, api: Api) -> SyncResult<Response> {
     let status = response.status();
     if status.is_success() {
         return Ok(response);
     }
-    let mut body = response.text().unwrap_or_default();
+    let body = response.text().unwrap_or_default();
+    Err(classify(status.as_u16(), &body, api))
+}
+
+pub(crate) fn classify(status: u16, body: &str, api: Api) -> SyncError {
+    let mut body = body.to_owned();
     body.truncate(500);
-    Err(SyncError::Http {
-        status: status.as_u16(),
-        body,
-    })
+    let is_auth = match api {
+        Api::Data => matches!(status, 401 | 403),
+        Api::Auth => (400..500).contains(&status) && status != 429,
+    };
+    if status >= 500 || status == 429 {
+        SyncError::Server { status, body }
+    } else if is_auth {
+        let (code, message) = error_details(&body);
+        SyncError::Auth {
+            status,
+            code,
+            message,
+        }
+    } else {
+        SyncError::Http { status, body }
+    }
+}
+
+/// Extracts `(error_code, message)` from a Supabase error body. Auth uses
+/// `{error_code, msg}` (older versions `{error, error_description}`), the
+/// Data API `{code, message}`.
+fn error_details(body: &str) -> (Option<String>, String) {
+    let json: Json = serde_json::from_str(body).unwrap_or(Json::Null);
+    let text = |key: &str| json.get(key).and_then(Json::as_str).map(str::to_owned);
+    let code = text("error_code")
+        .or_else(|| text("error"))
+        .or_else(|| text("code"));
+    let message = text("msg")
+        .or_else(|| text("error_description"))
+        .or_else(|| text("message"))
+        .unwrap_or_else(|| body.to_owned());
+    (code, message)
 }
 
 impl SyncTransport for SupabaseTransport {
@@ -150,7 +211,10 @@ impl SyncTransport for SupabaseTransport {
                 .collect(),
         };
         let url = format!("{}/rest/v1/rpc/push_changes", self.base_url);
-        let response = check(self.authorized(self.http.post(url)).json(&body).send()?)?;
+        let response = check(
+            self.authorized(self.http.post(url)).json(&body).send()?,
+            Api::Data,
+        )?;
         let outcome: WireOutcome = response.json()?;
         Ok(PushOutcome {
             accepted: outcome
@@ -174,7 +238,7 @@ impl SyncTransport for SupabaseTransport {
             ("order", "server_seq.asc".to_owned()),
             ("limit", limit.to_string()),
         ]);
-        let rows: Vec<WireRow> = check(self.authorized(request).send()?)?.json()?;
+        let rows: Vec<WireRow> = check(self.authorized(request).send()?, Api::Data)?.json()?;
         rows.into_iter()
             .map(|row| {
                 Ok(RemoteFieldValue {
@@ -187,5 +251,70 @@ impl SyncTransport for SupabaseTransport {
                 })
             })
             .collect()
+    }
+}
+
+impl super::TokenTransport for SupabaseTransport {
+    fn set_access_token(&mut self, access_token: &str) {
+        SupabaseTransport::set_access_token(self, access_token);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auth_api_errors_are_classified() {
+        let wrong_password = classify(
+            400,
+            r#"{"code":400,"error_code":"invalid_credentials","msg":"Invalid login credentials"}"#,
+            Api::Auth,
+        );
+        assert!(matches!(
+            &wrong_password,
+            SyncError::Auth { status: 400, code: Some(code), message }
+                if code == "invalid_credentials" && message == "Invalid login credentials"
+        ));
+        let legacy = classify(
+            400,
+            r#"{"error":"invalid_grant","error_description":"Invalid Refresh Token"}"#,
+            Api::Auth,
+        );
+        assert_eq!(legacy.auth_code(), Some("invalid_grant"));
+        assert!(matches!(
+            classify(429, "slow down", Api::Auth),
+            SyncError::Server { status: 429, .. }
+        ));
+        assert!(matches!(
+            classify(503, "", Api::Auth),
+            SyncError::Server { status: 503, .. }
+        ));
+    }
+
+    #[test]
+    fn data_api_errors_are_classified() {
+        let expired = classify(
+            401,
+            r#"{"code":"PGRST301","message":"JWT expired"}"#,
+            Api::Data,
+        );
+        assert!(expired.is_unauthorized());
+        assert!(matches!(
+            classify(400, "bad filter", Api::Data),
+            SyncError::Http { status: 400, .. }
+        ));
+        assert!(matches!(
+            classify(500, "boom", Api::Data),
+            SyncError::Server { status: 500, .. }
+        ));
+    }
+
+    #[test]
+    fn unreachable_server_is_a_network_error() {
+        // Port 9 (discard) on localhost: nothing listens there.
+        let transport = SupabaseTransport::new("http://127.0.0.1:9", "key", "token").unwrap();
+        let err = transport.pull(0, 1).unwrap_err();
+        assert!(err.is_network(), "{err:?}");
     }
 }

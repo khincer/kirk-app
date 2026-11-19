@@ -1519,6 +1519,205 @@ p {
   transform: none;
 }
 
+/* ----- sign-in (mockup: centered card on the page background) ----- */
+
+.signin {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 20px 16px;
+}
+
+.signin-card {
+  width: min(410px, 100%);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  padding: 32px;
+  box-shadow: var(--shadow);
+}
+
+.signin-brand {
+  padding: 0 0 26px;
+}
+
+.signin-card h1 {
+  font-size: 24px;
+  letter-spacing: -0.6px;
+  line-height: 1.2;
+  margin-bottom: 8px;
+}
+
+.signin-lead {
+  font-size: 14px;
+  color: var(--muted);
+  margin-bottom: 22px;
+}
+
+.signin-fields {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.signin-fields .primary {
+  width: 100%;
+  margin-top: 4px;
+}
+
+.signin-fields .form-error {
+  margin: 0;
+}
+
+.show-password {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  font-size: 13px !important;
+  font-weight: 400 !important;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.show-password input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+
+.signin-notice {
+  margin-bottom: 18px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.signin-notice strong {
+  display: block;
+  color: var(--text);
+  margin-bottom: 2px;
+}
+
+.signin-notice code {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.signin-switch {
+  margin-top: 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.signin-note {
+  margin-top: 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* A text-sized button for actions inside a sentence. */
+.inline-link {
+  border: 0;
+  background: none;
+  padding: 4px 2px;
+  font-weight: 700;
+  color: var(--accent-text);
+}
+
+.inline-link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+/* ----- sync indicator (top bar) ----- */
+
+.topbar-tools {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.sync-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.sync-indicator:hover {
+  background: var(--hover);
+}
+
+.sync-indicator[aria-disabled="true"] {
+  cursor: progress;
+}
+
+.sync-indicator[data-tone="busy"] {
+  color: var(--accent-text);
+}
+
+.sync-indicator[data-tone="offline"],
+.sync-indicator[data-tone="off"] {
+  color: var(--gray-fg);
+  background: var(--gray-bg);
+}
+
+.sync-indicator[data-tone="attention"] {
+  color: var(--orange-fg);
+  background: var(--orange-bg);
+  border-color: transparent;
+}
+
+.sync-icon {
+  display: grid;
+}
+
+/* Spins only while a sync is actually running. */
+.sync-icon.is-spinning {
+  animation: sync-spin 1s linear infinite;
+}
+
+@keyframes sync-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.account-email {
+  color: var(--text) !important;
+  overflow-wrap: anywhere;
+}
+
+.confirm-modal {
+  width: min(480px, calc(100% - 32px));
+}
+
+.confirm-text {
+  display: grid;
+  gap: 10px;
+  font-size: 14px;
+  color: var(--text-2);
+}
+
+.confirm-modal .form-error {
+  margin-top: 14px;
+}
+
 /* ----- responsive ----- */
 
 @media (max-width: 1100px) {
@@ -1673,6 +1872,9 @@ p {
 }
 
 @media (max-width: 400px) {
+  .signin-card {
+    padding: 24px 18px;
+  }
   .main {
     padding-left: 12px;
     padding-right: 12px;

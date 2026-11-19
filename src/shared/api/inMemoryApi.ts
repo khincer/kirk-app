@@ -1,6 +1,7 @@
 // In-memory adapter: lets the UI run in a plain browser (`pnpm dev`) and in
 // tests. It mirrors the rules of the Rust command layer
-// (src-tauri/src/commands/service.rs); it does not persist or sync anything.
+// (src-tauri/src/commands/service.rs); it does not persist anything, and
+// sign-in and sync are simulated (any email, a password of 8+ characters).
 
 import {
   ApiError,
@@ -16,6 +17,9 @@ import {
   type OccurrencesQuery,
   type OrganizerApi,
   type Recurrence,
+  type Session,
+  type SignOutMode,
+  type SyncStatus,
 } from "./types";
 import {
   addDays,
@@ -45,7 +49,18 @@ export interface InMemoryOptions {
   currentZone?: () => string;
   /** Builds the initial data; defaults to an empty store. */
   seed?: (ctx: SeedContext) => InMemoryState;
+  /** Starts signed in as this email (default `you@example.com`); `null` starts signed out. */
+  signedInAs?: string | null;
+  /** `false` simulates a build without Supabase settings. */
+  configured?: boolean;
+  /** Shared and mutable: set `online` to `false` to simulate losing the connection. */
+  network?: { online: boolean };
+  /** Simulated sync this long after a change; `null` turns it off. Default 2000 ms. */
+  autoSyncMs?: number | null;
 }
+
+/** Minimum password length the simulated sign-in accepts. */
+export const SAMPLE_PASSWORD_MIN = 8;
 
 export interface SeedContext {
   /** Today's date in the current zone, `YYYY-MM-DD`. */
@@ -113,6 +128,101 @@ export function createInMemoryApi(options: InMemoryOptions = {}): OrganizerApi {
     : { categories: [], items: [], conflicts: [] };
 
   const nowIso = () => now().toISOString();
+
+  // ----- simulated account and sync -----
+  const configured = options.configured ?? true;
+  const network = options.network ?? { online: true };
+  const autoSyncMs = options.autoSyncMs === undefined ? 2000 : options.autoSyncMs;
+  const initialEmail = options.signedInAs === undefined ? "you@example.com" : options.signedInAs;
+  let email: string | null = configured ? initialEmail : null;
+  /** Account whose data the state holds (survives a session that expired). */
+  let owner: string | null = email;
+  const accounts = new Set<string>(email ? [email] : []);
+  const pending = new Set<string>();
+  const listeners = new Set<(status: SyncStatus) => void>();
+  let autoSync: ReturnType<typeof setTimeout> | undefined;
+  let status: SyncStatus = {
+    state: !configured ? "not_configured" : email ? "idle" : "signed_out",
+    lastSyncedAt: email ? nowIso() : null,
+    pendingCount: 0,
+    conflictCount: state.conflicts.length,
+  };
+
+  function publish(next: Partial<SyncStatus>) {
+    status = {
+      ...status,
+      message: undefined,
+      ...next,
+      pendingCount: pending.size,
+      conflictCount: state.conflicts.length,
+    };
+    const snapshot = { ...status };
+    listeners.forEach((listener) => listener(snapshot));
+  }
+
+  /** Records a local change, like the outbox does, and schedules a sync. */
+  function touched(id: string) {
+    if (!email) return;
+    pending.add(id);
+    publish({});
+    if (autoSyncMs !== null) {
+      clearTimeout(autoSync);
+      autoSync = setTimeout(() => void runSync(), autoSyncMs);
+    }
+  }
+
+  async function runSync(): Promise<SyncStatus> {
+    if (!email) {
+      publish({ state: configured ? "signed_out" : "not_configured" });
+      return { ...status };
+    }
+    publish({ state: "syncing" });
+    await Promise.resolve();
+    if (!network.online) {
+      publish({ state: "offline" });
+    } else {
+      pending.clear();
+      publish({ state: "idle", lastSyncedAt: nowIso() });
+    }
+    return { ...status };
+  }
+
+  function wipe() {
+    state.items = [];
+    state.categories = [];
+    state.conflicts = [];
+    pending.clear();
+    owner = null;
+  }
+
+  function session(): Session {
+    if (!configured) return { state: "not_configured", email: null, expired: false };
+    return email
+      ? { state: "signed_in", email, expired: false }
+      : { state: "signed_out", email: null, expired: false };
+  }
+
+  async function startSession(address: string, password: string, create: boolean) {
+    if (!configured) throw new ApiError("not_configured", "sync is not configured in this build");
+    if (!network.online) throw new ApiError("offline", "network error: connection refused");
+    const normalized = address.trim().toLowerCase();
+    if (create && accounts.has(normalized)) {
+      throw new ApiError("account_exists", "User already registered");
+    }
+    if (password.length < SAMPLE_PASSWORD_MIN) {
+      if (create) throw new ApiError("weak_password", "Password should be at least 8 characters.");
+      throw new ApiError("invalid_credentials", "Invalid login credentials");
+    }
+    accounts.add(normalized);
+    // Per-user isolation: another account's data never stays on the device.
+    if (owner && owner !== normalized) wipe();
+    owner = normalized;
+    email = normalized;
+    // The first sync of an empty device brings the account's categories.
+    if (state.categories.length === 0) state.categories = defaultCategories();
+    publish({ state: "idle", lastSyncedAt: nowIso() });
+    return session();
+  }
 
   function dueAt(item: StoredItem): string | null {
     const after = item.recurrence ? nowIso() : "0001-01-01T00:00:00Z";
@@ -214,6 +324,7 @@ export function createInMemoryApi(options: InMemoryOptions = {}): OrganizerApi {
       checkTitle(item);
       checkCategory(item.categoryId);
       state.items.push(item);
+      touched(item.id);
       return toDto(item);
     },
 
@@ -223,17 +334,20 @@ export function createInMemoryApi(options: InMemoryOptions = {}): OrganizerApi {
       checkTitle(item);
       if (item.categoryId !== existing.categoryId) checkCategory(item.categoryId);
       Object.assign(existing, { ...item, completed: existing.completed });
+      touched(id);
       return toDto(existing);
     },
 
     async setCompleted(id, completed) {
       const item = liveItem(id);
       item.completed = completed;
+      touched(id);
       return toDto(item);
     },
 
     async deleteItem(id) {
       liveItem(id).deleted = true;
+      touched(id);
     },
 
     async nextOccurrences(query: OccurrencesQuery) {
@@ -258,6 +372,7 @@ export function createInMemoryApi(options: InMemoryOptions = {}): OrganizerApi {
       if (!name) validation("category name must not be empty");
       const category = { id: newId(), name, defaultTimeMode: input.defaultTimeMode };
       state.categories.push(category);
+      touched(category.id);
       return { ...category };
     },
 
@@ -266,12 +381,14 @@ export function createInMemoryApi(options: InMemoryOptions = {}): OrganizerApi {
       const name = input.name.trim();
       if (!name) validation("category name must not be empty");
       Object.assign(category, { name, defaultTimeMode: input.defaultTimeMode });
+      touched(id);
       return { ...category };
     },
 
     async deleteCategory(id) {
       liveCategory(id);
       state.categories = state.categories.filter((c) => c.id !== id);
+      touched(id);
     },
 
     async listConflicts() {
@@ -281,8 +398,44 @@ export function createInMemoryApi(options: InMemoryOptions = {}): OrganizerApi {
     async resolveConflict(id, keep) {
       const index = state.conflicts.findIndex((c) => c.conflict.id === id);
       if (index < 0) throw new ApiError("not_found", `conflict not found: ${id}`);
-      state.conflicts[index].apply(keep);
-      state.conflicts.splice(index, 1);
+      const [resolved] = state.conflicts.splice(index, 1);
+      resolved.apply(keep);
+      touched(resolved.conflict.recordId);
+    },
+
+    async getSession() {
+      return session();
+    },
+
+    signIn: (address, password) => startSession(address, password, false),
+    signUp: (address, password) => startSession(address, password, true),
+
+    async signOutPreview() {
+      return { pendingCount: pending.size, conflictCount: state.conflicts.length };
+    },
+
+    async signOut(mode: SignOutMode) {
+      if (mode === "sync_first") {
+        await runSync();
+        if (pending.size > 0) {
+          throw new ApiError("sync_incomplete", `${pending.size} changes have not synced yet`);
+        }
+      }
+      clearTimeout(autoSync);
+      wipe();
+      email = null;
+      publish({ state: "signed_out" });
+    },
+
+    syncNow: () => runSync(),
+
+    async getSyncStatus() {
+      return { ...status };
+    },
+
+    onSyncStatus(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
     },
   };
   return api;

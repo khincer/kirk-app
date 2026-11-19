@@ -108,10 +108,108 @@ next push is accepted.
 ## Auth
 
 `AuthClient` talks to Supabase Auth (GoTrue) with email/password:
-`sign_up` (local/testing only: needs email confirmation disabled),
+`sign_up` (needs email confirmation disabled, as in the local stack),
 `sign_in` (`/auth/v1/token?grant_type=password`), `refresh`, `sign_out`.
-Sessions live in memory only; secure persistence is a later slice. HTTP calls
-are blocking, so async callers (Tauri commands) should use `spawn_blocking`.
+It sits behind the `AuthApi` port. HTTP calls are blocking, so Tauri
+commands run them with `spawn_blocking`.
+
+Errors are classified (`SyncError`): `Network` (unreachable, treated as
+offline), `Auth` (credentials or token rejected; carries Supabase's
+`error_code`), `Server` (5xx, 429), `Http` (other 4xx), `Protocol`.
+
+### Session (`SessionManager`)
+
+- **Sign-in / sign-up** store the session through the `SecretStore` port.
+- **Start**: the stored session is loaded without a network call, so the app
+  opens signed in even offline. The first sync round refreshes the token if
+  it expired. A refresh that fails for lack of network keeps the identity
+  ("offline"); a refresh the server rejects ends the session: the stored
+  session is removed, local data is kept, and the UI asks to sign in again.
+- **Refresh**: 60 s before expiry, and once after an HTTP 401 from the Data
+  API (then the call is retried once). Refreshes are serialized because
+  refresh tokens rotate.
+- **Sign-out** revokes the session on the server when its access token is
+  still valid (best effort; offline is ignored) and removes it locally.
+
+### Session storage (`SecretStore`)
+
+Stored: user id, email, refresh token, and the access token with its expiry
+(so a restart within the hour needs no refresh; it is dropped if the
+platform refuses its size and re-obtained by refreshing).
+
+| platform | store |
+|----------|-------|
+| Windows | Windows Credential Manager via `keyring` (`windows-native`), one generic credential `com.kirk.organizer` / `supabase-session`, protected by DPAPI |
+| Android, others | memory only: every launch needs a sign-in. Android Keystore storage (a native Tauri plugin) is a later slice |
+
+## Live sync (`LiveSync`)
+
+One worker thread runs rounds when the `Schedule` says so:
+
+| trigger | when |
+|---------|------|
+| sign-in, app start (signed in) | immediately |
+| local change (any mutation command) | 2 s after the last change, at most 10 s after the first |
+| periodic | every 2 minutes |
+| "Sync now" | immediately, on the caller's thread, ignoring backoff |
+
+After a failed round the next one waits 5 s, doubling up to 5 minutes;
+success resets it. A network failure sets the state to `offline`, not
+`error`.
+
+Locking: a round locks the store only around each store read or write
+(`SyncEngine::sync_with`), never across HTTP, so UI commands keep working
+during a slow round. Rounds, sign-in store claims and sign-out wipes share
+one `round` lock, so a wipe never races a round.
+
+Status is emitted as the Tauri event `sync-status` and returned by
+`get_sync_status`:
+`{state: idle|syncing|offline|error|signed_out|not_configured, lastSyncedAt,
+pendingCount, conflictCount, message?}`. `pendingCount` counts records with
+unsynced changes (including changes held by a conflict).
+
+Default categories are created after an account's **first successful sync**
+(only if the server had none), not at app start, so a second device does
+not create its own copies.
+
+### Sign-out and per-user isolation
+
+- `sign_out("sync_first")` runs a round and refuses (`sync_incomplete`) if
+  any change is still pending; nothing is wiped. `sign_out("discard")` wipes
+  right away.
+- Wiping (`Store::wipe_all`) deletes items, categories, outbox, base
+  revisions, conflicts, staging and all sync state (cursor, owner, clock),
+  then `VACUUM`s the file. The stored session is removed too.
+- The store records its owner (`owner_user_id`). If a different user signs in
+  on a device that still holds another user's data, it is wiped first.
+
+### Commands
+
+`get_session`, `sign_up`, `sign_in`, `sign_out_preview` (pending count),
+`sign_out(mode)`, `sync_now`, `get_sync_status`.
+
+## Configuration
+
+The Supabase URL and the publishable (anon) key come from
+`KIRK_SUPABASE_URL` and `KIRK_SUPABASE_ANON_KEY`: compiled in at build time
+(`option_env!`), overridden by the same variables at run time. Without them
+the app shows "Sync is not configured". See `.env.example`.
+
+### Running against the local stack
+
+```powershell
+# from the repo root, with `supabase start` running
+$vars = @{}
+supabase status -o env | ForEach-Object {
+  if ($_ -match '^([A-Z_]+)="?([^"]*)"?$') { $vars[$matches[1]] = $matches[2] }
+}
+$env:KIRK_SUPABASE_URL = $vars['API_URL']
+$env:KIRK_SUPABASE_ANON_KEY = $vars['ANON_KEY']
+pnpm tauri dev
+```
+
+The local stack has email confirmation off, so "Create an account" signs in
+right away. Its auth rate limit is 30 sign-ins/sign-ups per 5 minutes.
 
 ## Running the tests
 
@@ -129,6 +227,11 @@ $env:KIRK_SUPABASE_ANON_KEY = $vars['ANON_KEY']
 $env:KIRK_REQUIRE_SUPABASE = '1'   # fail instead of skipping
 cd src-tauri; cargo test
 ```
+
+Integration tests: `tests/supabase_sync.rs` (transport, RLS, conflicts) and
+`tests/live_sync.rs` (live worker push and pull across two devices, session
+restore from the secret store, sign-out sync then wipe and revoke). Each run
+creates throwaway users.
 
 Without `KIRK_SUPABASE_URL` and `KIRK_SUPABASE_ANON_KEY`, the integration
 tests return early with a "skipping" message. Keys are only read from the

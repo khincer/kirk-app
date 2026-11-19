@@ -1,6 +1,9 @@
+import { settingsHref } from "../../app/routes";
 import { Icon } from "../../shared/ui/Icon";
+import { useAccount } from "../account/account";
 
 export function ConnectionsSection() {
+  const { session } = useAccount();
   return (
     <section className="card" aria-labelledby="connections-heading">
       <div className="card-head">
@@ -27,10 +30,12 @@ export function ConnectionsSection() {
             <Icon name="refresh" />
             <div>
               <strong>Sync across devices</strong>
-              <p>Not set up. Sign-in arrives in a later update; until then everything stays here.</p>
+              <p>Signed in as {session.email}. Sync status and sign-out live under Account.</p>
             </div>
           </div>
-          <span className="pill tone-gray">Coming soon</span>
+          <a className="secondary" href={settingsHref("account")}>
+            Open Account
+          </a>
         </li>
       </ul>
     </section>

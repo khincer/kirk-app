@@ -1,10 +1,35 @@
 //! One sync round: pull, push, settle rejections.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::sync::Mutex;
 
 use super::transport::{ChangeKey, SyncTransport};
 use super::{SyncError, SyncResult};
-use crate::core::store::Store;
+use crate::core::store::{Store, StoreResult};
+
+/// Short, scoped access to the store. A round locks it only around each
+/// store read or write, never across a network call, so the UI keeps
+/// working while a round waits on the server.
+pub trait StoreAccess {
+    fn with_store<R>(&self, f: impl FnOnce(&mut Store) -> StoreResult<R>) -> SyncResult<R>;
+}
+
+impl StoreAccess for Mutex<Store> {
+    fn with_store<R>(&self, f: impl FnOnce(&mut Store) -> StoreResult<R>) -> SyncResult<R> {
+        let mut store = self.lock().map_err(|_| SyncError::StoreUnavailable)?;
+        Ok(f(&mut store)?)
+    }
+}
+
+/// Exclusive access for callers that own the store outright.
+struct Exclusive<'a>(RefCell<&'a mut Store>);
+
+impl StoreAccess for Exclusive<'_> {
+    fn with_store<R>(&self, f: impl FnOnce(&mut Store) -> StoreResult<R>) -> SyncResult<R> {
+        Ok(f(&mut self.0.borrow_mut())?)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SyncEngine {
@@ -52,10 +77,24 @@ impl SyncEngine {
         store: &mut Store,
         transport: &dyn SyncTransport,
     ) -> SyncResult<SyncReport> {
+        self.sync_with(&Exclusive(RefCell::new(store)), transport)
+    }
+
+    /// [`Self::sync_once`] over a shared store, locking it per step. Local
+    /// edits made between steps are safe: acknowledging removes only entries
+    /// up to the pushed one, so a newer edit of the same field stays queued
+    /// (based on the revision just acknowledged), and a pulled value meets
+    /// a newer pending edit exactly as if the edit had come first. Callers
+    /// must not run two rounds on the same store at once.
+    pub fn sync_with(
+        &self,
+        store: &impl StoreAccess,
+        transport: &dyn SyncTransport,
+    ) -> SyncResult<SyncReport> {
         let mut report = SyncReport::default();
         self.pull_all(store, transport, &mut report)?;
         loop {
-            let batch = store.push_batch(self.push_batch_size)?;
+            let batch = store.with_store(|s| s.push_batch(self.push_batch_size))?;
             if batch.is_empty() {
                 break;
             }
@@ -67,7 +106,7 @@ impl SyncEngine {
                 .filter(|change| accepted.contains(&ChangeKey::of(change)))
                 .map(|change| change.outbox_id)
                 .collect();
-            store.ack_outbox(&accepted_ids)?;
+            store.with_store(|s| s.ack_outbox(&accepted_ids))?;
             report.pushed += accepted_ids.len();
             let rejected_count = batch
                 .iter()
@@ -87,13 +126,13 @@ impl SyncEngine {
 
     fn pull_all(
         &self,
-        store: &mut Store,
+        store: &impl StoreAccess,
         transport: &dyn SyncTransport,
         report: &mut SyncReport,
     ) -> SyncResult<()> {
         let page_size = self.page_size.max(1);
         loop {
-            let cursor = match store.server_cursor()? {
+            let cursor = match store.with_store(|s| s.server_cursor())? {
                 Some(cursor) => cursor.parse::<i64>().map_err(|_| {
                     SyncError::Protocol(format!("invalid stored cursor {cursor:?}"))
                 })?,
@@ -105,7 +144,7 @@ impl SyncEngine {
                     "pull returned values at or before the cursor".into(),
                 ));
             }
-            let applied = store.apply_remote(&page)?;
+            let applied = store.with_store(|s| s.apply_remote(&page))?;
             report.pulled += page.len();
             report.conflicts += applied.conflicts;
             if page.len() < page_size {
@@ -154,6 +193,50 @@ mod tests {
         let mut item = store.get_item(id).unwrap().unwrap();
         f(&mut item);
         store.update_item(&item).unwrap();
+    }
+
+    #[test]
+    fn shared_store_is_unlocked_during_network_calls() {
+        struct Probe<'a> {
+            store: &'a Mutex<Store>,
+            server: MemoryTransport,
+            edited: std::cell::Cell<bool>,
+        }
+        impl SyncTransport for Probe<'_> {
+            fn push(
+                &self,
+                changes: &[crate::core::store::PushChange],
+            ) -> SyncResult<crate::sync::PushOutcome> {
+                // A UI command can edit while the push is in flight.
+                let mut store = self.store.try_lock().expect("store locked during push");
+                if !self.edited.replace(true) {
+                    store.create_item(&new_item("Added mid-push")).unwrap();
+                }
+                drop(store);
+                self.server.push(changes)
+            }
+            fn pull(&self, cursor: i64, limit: usize) -> SyncResult<Vec<RemoteFieldValue>> {
+                assert!(self.store.try_lock().is_ok(), "store locked during pull");
+                self.server.pull(cursor, limit)
+            }
+        }
+        let store = Mutex::new(Store::open_in_memory().unwrap());
+        store
+            .lock()
+            .unwrap()
+            .create_item(&new_item("First"))
+            .unwrap();
+        let probe = Probe {
+            store: &store,
+            server: MemoryTransport::new(),
+            edited: std::cell::Cell::new(false),
+        };
+
+        engine().sync_with(&store, &probe).unwrap();
+
+        // The edit made mid-push was queued and pushed in the same round.
+        assert_eq!(store.lock().unwrap().pending_outbox_count().unwrap(), 0);
+        assert_eq!(probe.server.row_count(), 2 * ItemField::ALL.len());
     }
 
     #[test]

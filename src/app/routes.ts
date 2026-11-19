@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { ItemFilter } from "../shared/api/types";
 
-export type SettingsSection = "preferences" | "categories" | "connections";
+export type SettingsSection = "preferences" | "account" | "categories" | "connections";
 
 export type Route =
   | { page: "overview" }
@@ -21,7 +21,7 @@ export const PAGE_LABELS: Record<Route["page"], string> = {
 };
 
 const FILTERS: ItemFilter[] = ["all", "today", "upcoming", "overdue", "completed"];
-const SECTIONS: SettingsSection[] = ["preferences", "categories", "connections"];
+const SECTIONS: SettingsSection[] = ["preferences", "account", "categories", "connections"];
 
 /** Hash routes keep the app a static bundle that works inside the Tauri webview. */
 export function parseRoute(hash: string): Route {
