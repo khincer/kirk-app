@@ -7,4 +7,7 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <!-- daymark window backgrounds, matching the page token in src/shared/styles/tokens.css. -->
+    <color name="daymark_paper">#FFF4F1EA</color>
+    <color name="daymark_ink">#FF0B0B0C</color>
 </resources>

@@ -133,6 +133,35 @@ Output: `app/build/outputs/apk/arm64/release/app-arm64-release.apk`.
   `pnpm tauri android dev`, or `adb install -r` the arm64 APK.
 - Logs: `adb logcat | Select-String "kirk|Tauri|Notification|SecureStore"`.
 
+## Edge to edge
+
+targetSdk 35+ makes the app draw edge to edge: the WebView would otherwise run
+under the status bar and the gesture bar. `MainActivity` keeps the system bars
+transparent (`enableEdgeToEdge()`) and pads the content view with the
+system-bar and display-cutout insets, so the header starts below the status
+bar and the bottom bar ends above the navigation bar. While the keyboard is
+open the bottom padding grows to the keyboard height, so the focused field in
+the reminder editor stays visible.
+
+The strip behind each system bar shows the window background, set per theme
+in `res/values/themes.xml` (paper `#F4F1EA`) and `res/values-night/themes.xml`
+(ink `#0B0B0C`), the same colours as `--page` in `src/shared/styles/tokens.css`.
+`enableEdgeToEdge()` picks light or dark status-bar icons from the system
+theme. Change both places together.
+
+## App icon
+
+`src-tauri/icons/source/` holds the SVG master and the Android adaptive layers
+(background, foreground inside the 66% safe zone, monochrome for themed
+icons). Regenerate every Windows and Android size with:
+
+```powershell
+pnpm tauri icon src-tauri/icons/source/icon-manifest.json
+```
+
+It rewrites `src-tauri/icons/*` and `gen/android/app/src/main/res/mipmap-*`;
+delete the `src-tauri/icons/ios` folder it also creates (no iOS target).
+
 ## What differs from Windows
 
 - **No tray, no start at login.** The UI reads `get_capabilities` and hides
@@ -194,6 +223,12 @@ No instrumented tests run yet. After installing a debug APK:
 5. **Permission:** on Android 13+, deny the notification prompt: Settings
    shows "Notifications are blocked".
 6. **UI:** Settings has no "Start at login" switch and no tray hint.
+7. **Insets:** in light and dark, portrait and landscape, with gesture and
+   3-button navigation, the top bar starts below the status bar and the bottom
+   bar sits above the navigation bar. Open the reminder editor and focus the
+   last field: it stays above the keyboard.
+8. **Icon:** the launcher shows the sun and stroke; with themed icons on
+   (Android 13+), the monochrome version.
 
 ## CI
 
