@@ -25,7 +25,7 @@ use tauri::State;
 
 use crate::core::store::Store;
 use crate::github::GitHubService;
-use crate::notify::Scheduler;
+use crate::notify::Reminders;
 use crate::sync::LiveSync;
 use dto::*;
 use error::{CommandError, CommandResult};
@@ -37,7 +37,7 @@ pub use seed::seed_default_categories;
 pub struct AppState {
     store: Arc<Mutex<Store>>,
     sync: Option<Arc<LiveSync>>,
-    notify: Option<Arc<Scheduler>>,
+    notify: Option<Arc<dyn Reminders>>,
     github: Option<Arc<GitHubService>>,
 }
 
@@ -56,8 +56,9 @@ impl AppState {
         self
     }
 
-    pub fn with_scheduler(mut self, scheduler: Arc<Scheduler>) -> Self {
-        self.notify = Some(scheduler);
+    /// The reminder scheduler (desktop) or alarm registrar (Android).
+    pub fn with_reminders(mut self, reminders: Arc<dyn Reminders>) -> Self {
+        self.notify = Some(reminders);
         self
     }
 

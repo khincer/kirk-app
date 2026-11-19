@@ -28,3 +28,6 @@ dist-ssr
 
 # Local agent tooling
 .atl/
+
+# Prebuilt OpenSSL for Android (scripts/android-openssl.sh)
+src-tauri/.android-openssl/

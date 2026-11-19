@@ -9,15 +9,19 @@
 //! - Windows: Windows Credential Manager through the `keyring` crate
 //!   (`windows-native`), one generic credential per app. Credential Manager
 //!   protects it with DPAPI under the user's Windows account.
-//! - Android and other platforms: memory only, so every launch needs a fresh
-//!   sign-in. Android Keystore storage (a small native Tauri plugin) is a
-//!   later slice.
+//! - Android: [`VaultSecretStore`], an entry of the secure-store plugin
+//!   sealed with a non-exportable Android Keystore key.
+//! - Other platforms (CI only): memory only, so every launch needs a fresh
+//!   sign-in.
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use crate::vault::{Vault, VaultError};
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredSession {
@@ -55,7 +59,7 @@ pub trait SecretStore: Send + Sync {
     fn clear(&self) -> Result<(), SecretError>;
 }
 
-/// Keeps the session in memory only (tests, Android for now).
+/// Keeps the session in memory only (tests, non-Windows desktop).
 #[derive(Debug, Default)]
 pub struct MemorySecretStore(Mutex<Option<StoredSession>>);
 
@@ -102,7 +106,49 @@ impl<T: SecretStore + ?Sized> SecretStore for Arc<T> {
     }
 }
 
-/// The session store for the platform this build runs on.
+/// The session as JSON in one [`Vault`] entry (Android Keystore on Android).
+/// Vault failures surface as [`SecretError::Unavailable`]; there is no
+/// in-memory or plaintext fallback.
+pub struct VaultSecretStore {
+    vault: Arc<dyn Vault>,
+    name: &'static str,
+}
+
+impl VaultSecretStore {
+    pub fn new(vault: Arc<dyn Vault>, name: &'static str) -> Self {
+        Self { vault, name }
+    }
+}
+
+fn vault_unavailable(err: VaultError) -> SecretError {
+    SecretError::Unavailable(err.0)
+}
+
+impl SecretStore for VaultSecretStore {
+    fn load(&self) -> Result<Option<StoredSession>, SecretError> {
+        match self.vault.get(self.name).map_err(vault_unavailable)? {
+            Some(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|err| SecretError::Corrupt(err.to_string())),
+            None => Ok(None),
+        }
+    }
+
+    fn save(&self, session: &StoredSession) -> Result<(), SecretError> {
+        let json = Zeroizing::new(
+            serde_json::to_vec(session).map_err(|e| SecretError::Corrupt(e.to_string()))?,
+        );
+        self.vault.set(self.name, &json).map_err(vault_unavailable)
+    }
+
+    fn clear(&self) -> Result<(), SecretError> {
+        self.vault.delete(self.name).map_err(vault_unavailable)
+    }
+}
+
+/// The session store for desktop platforms. Android uses
+/// [`VaultSecretStore`] (see `crate::platform`).
+#[cfg(not(target_os = "android"))]
 pub fn platform_secret_store() -> Arc<dyn SecretStore> {
     #[cfg(windows)]
     {
@@ -249,6 +295,43 @@ mod tests {
         store.clear().unwrap();
         store.clear().unwrap();
         assert_eq!(store.load().unwrap(), None);
+    }
+
+    use crate::vault::{MemoryVault, Vault, names};
+
+    #[test]
+    fn vault_store_round_trips_and_clears() {
+        let vault = Arc::new(MemoryVault::new());
+        let store = VaultSecretStore::new(vault.clone(), names::SUPABASE_SESSION);
+        assert_eq!(store.load().unwrap(), None);
+        let session = sample(Some("x".repeat(4000)));
+        store.save(&session).unwrap();
+        // No size cap: the access token is kept.
+        assert_eq!(
+            VaultSecretStore::new(vault.clone(), names::SUPABASE_SESSION)
+                .load()
+                .unwrap(),
+            Some(session)
+        );
+        store.clear().unwrap();
+        store.clear().unwrap();
+        assert_eq!(store.load().unwrap(), None);
+    }
+
+    #[test]
+    fn vault_store_reports_failures_and_corrupt_entries() {
+        let vault = Arc::new(MemoryVault::new());
+        let store = VaultSecretStore::new(vault.clone(), names::SUPABASE_SESSION);
+        vault.set(names::SUPABASE_SESSION, b"not json").unwrap();
+        assert!(matches!(store.load(), Err(SecretError::Corrupt(_))));
+
+        vault.fail_with(Some("keystore unavailable"));
+        assert!(matches!(store.load(), Err(SecretError::Unavailable(_))));
+        assert!(matches!(
+            store.save(&sample(None)),
+            Err(SecretError::Unavailable(_))
+        ));
+        assert!(matches!(store.clear(), Err(SecretError::Unavailable(_))));
     }
 
     #[test]

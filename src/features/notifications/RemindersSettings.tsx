@@ -5,18 +5,23 @@ import type { ReminderSummary } from "./reminderText";
 
 const PILL_TONE = { ok: "tone-green", attention: "tone-orange", off: "tone-gray" } as const;
 
+interface AutostartSetting {
+  /** `null` while loading. */
+  enabled: boolean | null;
+  error: string | null;
+  onChange: (enabled: boolean) => void;
+}
+
 interface Props {
   /** `null` while the status loads. */
   status: NotificationStatus | null;
   summary: ReminderSummary | null;
-  /** `null` while loading. */
-  autostart: boolean | null;
-  autostartError: string | null;
-  onAutostartChange: (enabled: boolean) => void;
+  /** The "start at login" switch; omitted where the platform has no such setting. */
+  autostart?: AutostartSetting;
 }
 
-/** Presentational: scheduler status, next reminder, and the "start at login" switch. */
-export function RemindersSettings({ status, summary, autostart, autostartError, onAutostartChange }: Props) {
+/** Presentational: scheduler status, next reminder, and (desktop) the "start at login" switch. */
+export function RemindersSettings({ status, summary, autostart }: Props) {
   const running = status?.state === "running";
   return (
     <>
@@ -31,21 +36,23 @@ export function RemindersSettings({ status, summary, autostart, autostartError, 
           </div>
           {summary && <span className={`pill ${PILL_TONE[summary.tone]}`}>{summary.label}</span>}
         </li>
-        <li className="setting">
-          <div>
-            <strong id="pref-autostart">Start at login</strong>
-            <p id="pref-autostart-desc">
-              Open daymark in the tray when you sign in to Windows, so reminders arrive on time.
-              {autostartError && <span className="setting-error"> {autostartError}</span>}
-            </p>
-          </div>
-          <Switch
-            checked={autostart ?? false}
-            onChange={onAutostartChange}
-            labelledBy="pref-autostart"
-            describedBy="pref-autostart-desc"
-          />
-        </li>
+        {autostart && (
+          <li className="setting">
+            <div>
+              <strong id="pref-autostart">Start at login</strong>
+              <p id="pref-autostart-desc">
+                Open daymark in the tray when you sign in to Windows, so reminders arrive on time.
+                {autostart.error && <span className="setting-error"> {autostart.error}</span>}
+              </p>
+            </div>
+            <Switch
+              checked={autostart.enabled ?? false}
+              onChange={autostart.onChange}
+              labelledBy="pref-autostart"
+              describedBy="pref-autostart-desc"
+            />
+          </li>
+        )}
       </ul>
     </>
   );

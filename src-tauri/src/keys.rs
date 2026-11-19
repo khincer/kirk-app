@@ -1,17 +1,15 @@
 //! Where the database key is kept between runs (adapters for
 //! [`crate::core::keys::KeyStore`]).
 //!
-//! The key lives in one file next to the database (`organizer.key`):
-//! - Windows: the key is protected with DPAPI (`CryptProtectData`, current
-//!   user scope). Only the same Windows account on the same machine can
-//!   unprotect it; copying the file elsewhere does not reveal the key.
-//! - Android and other platforms: INTERIM, the key is stored unprotected in
-//!   the app's private data directory. This keeps the database unreadable to
-//!   other apps only as far as the OS sandbox does; it is not protected by a
-//!   hardware-backed keystore yet.
-//!   TODO(android-keystore): wrap the key with an Android Keystore key
-//!   through a small native Tauri plugin (PLAN.md "Local Storage and
-//!   Encryption").
+//! - Windows: one file next to the database (`organizer.key`), protected
+//!   with DPAPI (`CryptProtectData`, current user scope). Only the same
+//!   Windows account on the same machine can unprotect it; copying the file
+//!   elsewhere does not reveal the key.
+//! - Android: [`VaultKeyStore`], an entry in the secure-store plugin, sealed
+//!   with a non-exportable Android Keystore key. Earlier Android builds kept
+//!   the key unprotected in `organizer.key`; that file is migrated into the
+//!   vault and deleted on first start.
+//! - Other platforms (CI only): the file, unprotected.
 //!
 //! File format: `KKEY`, a format version byte, a scheme byte (see
 //! [`Scheme`]), then the (protected) key bytes.
@@ -24,6 +22,7 @@ use std::sync::Arc;
 use zeroize::Zeroizing;
 
 use crate::core::keys::{EncryptionKey, KeyError, KeyStore};
+use crate::vault::{Vault, VaultError};
 
 /// File name of the key next to the database.
 pub const KEY_FILE: &str = "organizer.key";
@@ -34,7 +33,7 @@ const FORMAT_VERSION: u8 = 1;
 /// How the key bytes in the file are protected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scheme {
-    /// Stored as is (interim, non-Windows platforms).
+    /// Stored as is (non-Windows desktop; the interim Android file).
     Unprotected,
     /// Windows DPAPI, current user.
     #[cfg(windows)]
@@ -158,8 +157,82 @@ impl KeyStore for FileKeyStore {
     }
 }
 
-/// The key store for the platform this build runs on, keeping the key in
-/// `dir` (the app data directory, next to the database).
+/// The key in a [`Vault`] entry (Android: sealed by the Android Keystore).
+///
+/// `legacy` is the interim unprotected key file of earlier Android builds.
+/// When the vault has no key but that file does, the key is re-wrapped into
+/// the vault, read back, and only then is the file deleted. A vault failure
+/// is always an error: the key is never read from or written to a plaintext
+/// file instead.
+pub struct VaultKeyStore {
+    vault: Arc<dyn Vault>,
+    name: &'static str,
+    legacy: Option<FileKeyStore>,
+}
+
+impl VaultKeyStore {
+    pub fn new(vault: Arc<dyn Vault>, name: &'static str, legacy: Option<FileKeyStore>) -> Self {
+        Self {
+            vault,
+            name,
+            legacy,
+        }
+    }
+
+    fn read(&self) -> Result<Option<EncryptionKey>, KeyError> {
+        match self.vault.get(self.name).map_err(vault_unavailable)? {
+            Some(raw) => EncryptionKey::from_slice(&raw)
+                .map(Some)
+                .ok_or_else(|| KeyError::Corrupt("the stored key has the wrong length".into())),
+            None => Ok(None),
+        }
+    }
+}
+
+fn vault_unavailable(err: VaultError) -> KeyError {
+    KeyError::Unavailable(err.0)
+}
+
+impl KeyStore for VaultKeyStore {
+    fn load(&self) -> Result<Option<EncryptionKey>, KeyError> {
+        if let Some(key) = self.read()? {
+            return Ok(Some(key));
+        }
+        let Some(legacy) = &self.legacy else {
+            return Ok(None);
+        };
+        let Some(key) = legacy.load()? else {
+            return Ok(None);
+        };
+        self.save(&key)?;
+        if self.read()?.as_ref() != Some(&key) {
+            return Err(KeyError::Unavailable(
+                "the migrated key did not read back from secure storage".into(),
+            ));
+        }
+        legacy.delete()?;
+        Ok(Some(key))
+    }
+
+    fn save(&self, key: &EncryptionKey) -> Result<(), KeyError> {
+        self.vault
+            .set(self.name, key.as_bytes())
+            .map_err(vault_unavailable)
+    }
+
+    fn delete(&self) -> Result<(), KeyError> {
+        self.vault.delete(self.name).map_err(vault_unavailable)?;
+        if let Some(legacy) = &self.legacy {
+            legacy.delete()?;
+        }
+        Ok(())
+    }
+}
+
+/// The key store for desktop platforms, keeping the key in `dir` (the app
+/// data directory, next to the database). Android uses [`VaultKeyStore`]
+/// (see `crate::platform`).
+#[cfg(not(target_os = "android"))]
 pub fn platform_key_store(dir: &Path) -> Arc<dyn KeyStore> {
     let path = dir.join(KEY_FILE);
     #[cfg(windows)]
@@ -168,7 +241,7 @@ pub fn platform_key_store(dir: &Path) -> Arc<dyn KeyStore> {
     }
     #[cfg(not(windows))]
     {
-        // TODO(android-keystore): see the module docs; not protected yet.
+        // Linux/macOS builds are not shipped (CI only); no OS protection.
         Arc::new(FileKeyStore::new(path, Scheme::Unprotected))
     }
 }
@@ -299,6 +372,106 @@ mod tests {
         store.delete().unwrap();
         assert!(store.load().unwrap().is_none());
         assert!(!store.path().exists());
+    }
+
+    use crate::vault::{MemoryVault, Vault, names};
+
+    fn vault_store(vault: &Arc<MemoryVault>, legacy: Option<FileKeyStore>) -> VaultKeyStore {
+        VaultKeyStore::new(vault.clone(), names::DATABASE_KEY, legacy)
+    }
+
+    #[test]
+    fn vault_store_round_trips_and_deletes() {
+        let vault = Arc::new(MemoryVault::new());
+        let store = vault_store(&vault, None);
+        assert!(store.load().unwrap().is_none());
+        let key = store.load_or_create().unwrap();
+        assert_eq!(
+            vault.raw(names::DATABASE_KEY).unwrap(),
+            key.as_bytes().to_vec()
+        );
+        assert_eq!(vault_store(&vault, None).load().unwrap(), Some(key));
+        store.delete().unwrap();
+        store.delete().unwrap();
+        assert!(store.load().unwrap().is_none());
+    }
+
+    #[test]
+    fn vault_store_migrates_the_interim_unprotected_key_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = FileKeyStore::new(dir.path().join(KEY_FILE), Scheme::Unprotected);
+        let key = file.load_or_create().unwrap();
+        let vault = Arc::new(MemoryVault::new());
+
+        let store = vault_store(&vault, Some(file.clone()));
+        assert_eq!(store.load().unwrap(), Some(key.clone()));
+        // Re-wrapped in the vault, then the plaintext file is gone.
+        assert_eq!(
+            vault.raw(names::DATABASE_KEY).unwrap(),
+            key.as_bytes().to_vec()
+        );
+        assert!(!file.path().exists());
+        assert_eq!(store.load().unwrap(), Some(key));
+    }
+
+    #[test]
+    fn a_failed_migration_keeps_the_key_file_and_reports_the_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = FileKeyStore::new(dir.path().join(KEY_FILE), Scheme::Unprotected);
+        let key = file.load_or_create().unwrap();
+        let vault = Arc::new(MemoryVault::new());
+        vault.fail_with(Some("keystore unavailable"));
+
+        let store = vault_store(&vault, Some(file.clone()));
+        assert!(matches!(store.load(), Err(KeyError::Unavailable(_))));
+        assert_eq!(file.load().unwrap(), Some(key.clone()));
+
+        // Next start, with a working keystore, migrates.
+        vault.fail_with(None);
+        assert_eq!(store.load().unwrap(), Some(key));
+        assert!(!file.path().exists());
+    }
+
+    #[test]
+    fn vault_failures_are_errors_never_a_plaintext_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(MemoryVault::new());
+        vault.fail_with(Some("keystore unavailable"));
+        let file = FileKeyStore::new(dir.path().join(KEY_FILE), Scheme::Unprotected);
+        let store = vault_store(&vault, Some(file.clone()));
+        assert!(matches!(store.load(), Err(KeyError::Unavailable(_))));
+        assert!(matches!(
+            store.load_or_create(),
+            Err(KeyError::Unavailable(_))
+        ));
+        assert!(matches!(
+            store.save(&EncryptionKey::generate().unwrap()),
+            Err(KeyError::Unavailable(_))
+        ));
+        assert!(!file.path().exists(), "nothing written outside the vault");
+    }
+
+    #[test]
+    fn a_vault_key_of_the_wrong_length_is_corrupt() {
+        let vault = Arc::new(MemoryVault::new());
+        vault.set(names::DATABASE_KEY, &[1; 16]).unwrap();
+        assert!(matches!(
+            vault_store(&vault, None).load(),
+            Err(KeyError::Corrupt(_))
+        ));
+    }
+
+    #[test]
+    fn delete_also_removes_a_leftover_key_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = FileKeyStore::new(dir.path().join(KEY_FILE), Scheme::Unprotected);
+        let vault = Arc::new(MemoryVault::new());
+        let store = vault_store(&vault, Some(file.clone()));
+        store.load_or_create().unwrap();
+        file.save(&EncryptionKey::generate().unwrap()).unwrap();
+        store.delete().unwrap();
+        assert!(!file.path().exists());
+        assert!(vault.raw(names::DATABASE_KEY).is_none());
     }
 
     #[test]

@@ -3,14 +3,20 @@
 //!
 //! - Windows: Windows Credential Manager (`com.kirk.organizer` /
 //!   `github-token`), through the shared [`crate::sync::KeyringBlob`].
-//! - Other platforms: memory only, so every launch needs a new connect.
+//! - Android: [`VaultTokenStore`] (`github-token` in the secure-store
+//!   plugin, sealed by the Android Keystore).
+//! - Other platforms (CI only): memory only, so every launch needs a new
+//!   connect.
 //!
 //! The token is never written to SQLite or Supabase.
 
 use std::sync::{Arc, Mutex};
 
+use zeroize::Zeroizing;
+
 use super::model::GitHubToken;
 use crate::sync::SecretError;
+use crate::vault::{Vault, VaultError};
 
 pub const SERVICE: &str = "com.kirk.organizer";
 pub const ACCOUNT: &str = "github-token";
@@ -68,7 +74,48 @@ impl<T: TokenStore + ?Sized> TokenStore for Arc<T> {
     }
 }
 
-/// The token store for the platform this build runs on.
+/// The token as JSON in one [`Vault`] entry (Android Keystore on Android).
+/// Vault failures are errors, never a plaintext fallback.
+pub struct VaultTokenStore {
+    vault: Arc<dyn Vault>,
+    name: &'static str,
+}
+
+impl VaultTokenStore {
+    pub fn new(vault: Arc<dyn Vault>, name: &'static str) -> Self {
+        Self { vault, name }
+    }
+}
+
+fn vault_unavailable(err: VaultError) -> SecretError {
+    SecretError::Unavailable(err.0)
+}
+
+impl TokenStore for VaultTokenStore {
+    fn load(&self) -> Result<Option<GitHubToken>, SecretError> {
+        match self.vault.get(self.name).map_err(vault_unavailable)? {
+            Some(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|err| SecretError::Corrupt(err.to_string())),
+            None => Ok(None),
+        }
+    }
+
+    fn save(&self, token: &GitHubToken) -> Result<(), SecretError> {
+        let json = Zeroizing::new(
+            serde_json::to_vec(token).map_err(|e| SecretError::Corrupt(e.to_string()))?,
+        );
+        self.vault.set(self.name, &json).map_err(vault_unavailable)
+    }
+
+    fn clear(&self) -> Result<(), SecretError> {
+        self.vault.delete(self.name).map_err(vault_unavailable)
+    }
+}
+
+/// The token store for desktop platforms. Android uses [`VaultTokenStore`]
+/// (see `crate::platform`).
+#[cfg(not(target_os = "android"))]
 pub fn platform_token_store() -> Arc<dyn TokenStore> {
     #[cfg(windows)]
     {
@@ -136,6 +183,31 @@ mod tests {
         store.clear().unwrap();
         store.clear().unwrap();
         assert_eq!(store.load().unwrap(), None);
+    }
+
+    #[test]
+    fn vault_store_round_trips_clears_and_reports_failures() {
+        use crate::vault::{MemoryVault, Vault, names};
+
+        let vault = Arc::new(MemoryVault::new());
+        let store = VaultTokenStore::new(vault.clone(), names::GITHUB_TOKEN);
+        assert_eq!(store.load().unwrap(), None);
+        store.save(&sample()).unwrap();
+        assert_eq!(store.load().unwrap(), Some(sample()));
+        // Its own entry: the Supabase session is untouched by a clear.
+        vault.set(names::SUPABASE_SESSION, b"{}").unwrap();
+        store.clear().unwrap();
+        assert_eq!(store.load().unwrap(), None);
+        assert!(vault.raw(names::SUPABASE_SESSION).is_some());
+
+        vault.set(names::GITHUB_TOKEN, b"garbage").unwrap();
+        assert!(matches!(store.load(), Err(SecretError::Corrupt(_))));
+        vault.fail_with(Some("keystore unavailable"));
+        assert!(matches!(store.load(), Err(SecretError::Unavailable(_))));
+        assert!(matches!(
+            store.save(&sample()),
+            Err(SecretError::Unavailable(_))
+        ));
     }
 
     #[test]

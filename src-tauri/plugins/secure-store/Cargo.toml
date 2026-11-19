@@ -1,0 +1,19 @@
+[package]
+name = "tauri-plugin-secure-store"
+version = "0.1.0"
+description = "Small secrets wrapped with a non-exportable Android Keystore key (daymark)."
+edition = "2024"
+publish = false
+# Lets tauri-build find the Android library (DEP_TAURI_PLUGIN_SECURE_STORE_*).
+links = "tauri-plugin-secure-store"
+
+[dependencies]
+tauri = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+base64 = "0.23"
+zeroize = "1"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

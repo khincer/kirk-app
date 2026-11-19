@@ -3,10 +3,37 @@
 use tauri::State;
 
 use super::AppState;
-use crate::notify::{NotificationStatus, Scheduler};
+use crate::notify::{NotificationStatus, Reminders};
 
-pub fn notification_status(scheduler: Option<&Scheduler>) -> NotificationStatus {
-    scheduler.map_or_else(NotificationStatus::paused, Scheduler::status)
+pub fn notification_status(reminders: Option<&dyn Reminders>) -> NotificationStatus {
+    reminders.map_or_else(NotificationStatus::paused, Reminders::status)
+}
+
+/// What this build can do that the UI adapts to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Capabilities {
+    /// Runs as a tray process (close keeps it running, Quit from the tray).
+    pub tray: bool,
+    /// Has the "start at login" setting (`get_autostart`/`set_autostart`).
+    pub autostart: bool,
+    /// Reminders are scheduled with the OS and fire while the app is closed.
+    pub system_scheduled_reminders: bool,
+}
+
+impl Capabilities {
+    pub const fn current() -> Self {
+        Self {
+            tray: cfg!(desktop),
+            autostart: cfg!(desktop),
+            system_scheduled_reminders: cfg!(mobile),
+        }
+    }
+}
+
+#[tauri::command]
+pub fn get_capabilities() -> Capabilities {
+    Capabilities::current()
 }
 
 #[tauri::command]
@@ -60,7 +87,7 @@ mod tests {
     use crate::commands::service;
     use crate::core::store::Store;
     use crate::notify::testing::FakeNotifier;
-    use crate::notify::{FixedZone, NotificationState, Policy, SchedulerConfig};
+    use crate::notify::{FixedZone, NotificationState, Policy, Scheduler, SchedulerConfig};
     use crate::sync::clock::ManualClock;
 
     #[test]
@@ -70,6 +97,22 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&status).unwrap(),
             serde_json::json!({ "state": "paused", "nextAt": null })
+        );
+    }
+
+    #[test]
+    fn capabilities_follow_the_build_platform() {
+        let caps = Capabilities::current();
+        assert_eq!(caps.tray, cfg!(desktop));
+        assert_eq!(caps.autostart, cfg!(desktop));
+        assert_eq!(caps.system_scheduled_reminders, cfg!(mobile));
+        assert_eq!(
+            serde_json::to_value(caps).unwrap(),
+            serde_json::json!({
+                "tray": cfg!(desktop),
+                "autostart": cfg!(desktop),
+                "systemScheduledReminders": cfg!(mobile),
+            })
         );
     }
 
@@ -90,7 +133,7 @@ mod tests {
             on_status: Box::new(|_| {}),
         });
         let worker = scheduler.spawn_worker().unwrap();
-        let state = AppState::new(store.clone(), None).with_scheduler(scheduler.clone());
+        let state = AppState::new(store.clone(), None).with_reminders(scheduler.clone());
         wait_until(|| store.lock().unwrap().notify_last_run().unwrap().is_some());
 
         // The first pass ran at 08:00:00; pretend it was 30 s earlier so a

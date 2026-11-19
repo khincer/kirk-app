@@ -146,6 +146,22 @@ describe("reminders and notifications settings", () => {
     expect(await api.getAutostart()).toBe(false);
   });
 
+  it("hides the tray and start-at-login on a build without them (Android)", async () => {
+    const { user } = await setup({
+      capabilities: { tray: false, autostart: false, systemScheduledReminders: true },
+    });
+    const section = await openSettings(user);
+    expect(await within(section).findByText(/arrive even when daymark is closed/)).toBeInTheDocument();
+    expect(within(section).queryByRole("switch", { name: "Start at login" })).not.toBeInTheDocument();
+    expect(within(section).queryByText(/tray/i)).not.toBeInTheDocument();
+  });
+
+  it("does not point at the tray when reminders are paused on a build without one", () => {
+    const paused: NotificationStatus = { state: "paused", nextAt: null };
+    expect(describeReminders(paused, NOW, ZONE, false).detail).not.toMatch(/tray/);
+    expect(describeReminders(paused, NOW, ZONE).detail).toMatch(/tray/);
+  });
+
   it("does not offer placeholder notification switches", async () => {
     const { user } = await setup();
     const section = await openSettings(user);
