@@ -92,6 +92,38 @@ cd src-tauri\gen\android
 
 The copied `.so` files are git-ignored (`gen/android/app/.gitignore`).
 
+## Release signing
+
+Release APKs are signed when `src-tauri/gen/android/keystore.properties`
+exists (git-ignored):
+
+```properties
+storeFile=C:/Users/<you>/.android-keys/daymark-release.jks
+storePassword=...
+keyAlias=daymark
+keyPassword=...
+```
+
+Without it, release builds are unsigned and Android refuses to install them.
+Keep the keystore and its password backed up outside the repository: every
+future update must be signed with the same key, or Android rejects it and the
+app has to be uninstalled (losing its local data). A debug build is signed
+with a different key, so switching between debug and release on a device also
+needs an uninstall.
+
+Release build (Developer Mode off, same workaround as above):
+
+```powershell
+pnpm tauri android build --target aarch64 --apk
+Copy-Item src-tauri\target\aarch64-linux-android\release\libkirk_app_lib.so `
+  src-tauri\gen\android\app\src\main\jniLibs\arm64-v8a\ -Force
+cd src-tauri\gen\android
+.\gradlew.bat assembleArm64Release -x rustBuildArm64Release `
+  -PabiList=arm64-v8a -ParchList=arm64 -PtargetList=aarch64
+```
+
+Output: `app/build/outputs/apk/arm64/release/app-arm64-release.apk`.
+
 ## Run
 
 - **Emulator:** create an x86_64 image in Android Studio's Device Manager
