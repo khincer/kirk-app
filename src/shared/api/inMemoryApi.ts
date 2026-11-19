@@ -27,14 +27,13 @@ import {
   type GitHubRepo,
   type GitHubStatus,
 } from "./types";
+import { addDays, formatInstant, isValidZone, utcToWallClock, wallClockToUtc } from "../time/zones";
 import {
-  addDays,
-  formatInstant,
-  isValidZone,
   nextOccurrence,
-  utcToWallClock,
-  wallClockToUtc,
-} from "../time/zones";
+  nextPendingOccurrence,
+  occurrenceDate,
+  occurrencesBetween,
+} from "./inMemoryOccurrences";
 
 type StoredItem = Omit<Item, "startsAt" | "dueAt"> & { deleted: boolean };
 
@@ -162,6 +161,10 @@ export function createInMemoryApi(options: InMemoryOptions = {}): InMemoryApi {
     : { categories: [], items: [], conflicts: [] };
 
   const nowIso = () => now().toISOString();
+  /** Occurrences of repeating items marked done, as `itemId/YYYY-MM-DD`. */
+  const done = new Set<string>();
+  const doneKey = (item: StoredItem, at: string) => `${item.id}/${occurrenceDate(item, at, zone())}`;
+  const isDone = (item: StoredItem) => (date: string) => done.has(`${item.id}/${date}`);
 
   // ----- simulated account and sync -----
   const configured = options.configured ?? true;
@@ -205,7 +208,7 @@ export function createInMemoryApi(options: InMemoryOptions = {}): InMemoryApi {
     const nextAt =
       state.items
         .filter((i) => !i.deleted && !i.completed)
-        .map((i) => nextOccurrence(i, nowIso(), zone()))
+        .map((i) => nextPendingOccurrence(i, nowIso(), zone(), isDone(i)))
         .filter((at): at is string => at !== null)
         .sort()[0] ?? null;
     return { state: reminderState, nextAt };
@@ -248,6 +251,7 @@ export function createInMemoryApi(options: InMemoryOptions = {}): InMemoryApi {
     state.items = [];
     state.categories = [];
     state.conflicts = [];
+    done.clear();
     pending.clear();
     owner = null;
   }
@@ -290,8 +294,8 @@ export function createInMemoryApi(options: InMemoryOptions = {}): InMemoryApi {
   }
 
   function dueAt(item: StoredItem): string | null {
-    const after = item.recurrence ? nowIso() : "0001-01-01T00:00:00Z";
-    return nextOccurrence(item, after, zone());
+    if (!item.recurrence) return nextOccurrence(item, "0001-01-01T00:00:00Z", zone());
+    return nextPendingOccurrence(item, nowIso(), zone(), isDone(item));
   }
 
   function toDto(item: StoredItem): Item {
@@ -473,8 +477,28 @@ export function createInMemoryApi(options: InMemoryOptions = {}): InMemoryApi {
       return toDto(item);
     },
 
+    async setOccurrenceCompleted(id, occurrenceAt, completed) {
+      const item = liveItem(id);
+      if (!item.recurrence) {
+        invalid("only repeating items have occurrences; mark the item itself done");
+      }
+      const at = Date.parse(occurrenceAt);
+      if (Number.isNaN(at)) invalid(`invalid instant: ${occurrenceAt}`);
+      const next = nextOccurrence(item, new Date(at - 1000).toISOString(), zone());
+      if (next === null || Date.parse(next) !== at) {
+        invalid(`not an occurrence of this item: ${occurrenceAt}`);
+      }
+      const key = doneKey(item, next);
+      if (completed) done.add(key);
+      else done.delete(key);
+      touched(id);
+      return toDto(item);
+    },
+
     async deleteItem(id) {
       liveItem(id).deleted = true;
+      // Like the core, deleting the item tombstones its occurrence states.
+      for (const key of [...done]) if (key.startsWith(`${id}/`)) done.delete(key);
       touched(id);
     },
 
@@ -489,6 +513,22 @@ export function createInMemoryApi(options: InMemoryOptions = {}): InMemoryApi {
         after = next;
       }
       return out;
+    },
+
+    async occurrencesInRange({ from, to }) {
+      return state.items
+        .filter((i) => !i.deleted)
+        .flatMap((item) => {
+          const dto = toDto(item);
+          return occurrencesBetween(item, from, to, zone()).map((at) => ({
+            item: dto,
+            at,
+            completed: item.completed || (!!item.recurrence && done.has(doneKey(item, at))),
+          }));
+        })
+        .sort((a, b) =>
+          a.at === b.at ? a.item.title.localeCompare(b.item.title) : a.at < b.at ? -1 : 1,
+        );
     },
 
     async listCategories() {

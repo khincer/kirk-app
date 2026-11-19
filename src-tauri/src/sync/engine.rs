@@ -157,8 +157,10 @@ impl SyncEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::domain::{Item, ItemField, ItemFieldValue, ItemKind, TimeMode};
-    use crate::core::merge::{Conflict, Side};
+    use crate::core::domain::{
+        Item, ItemField, ItemFieldValue, ItemKind, OccurrenceField, OccurrenceState, TimeMode,
+    };
+    use crate::core::merge::{Conflict, OccurrenceFieldConflict, Side};
     use crate::core::store::{ConflictChoice, RecordType, RemoteFieldValue};
     use crate::sync::memory::MemoryTransport;
     use chrono::{TimeZone, Utc};
@@ -363,6 +365,148 @@ mod tests {
         engine().sync_once(&mut b, &server).unwrap();
         engine().sync_once(&mut a, &server).unwrap();
         assert!(a.get_item(item.id).unwrap().unwrap().deleted);
+    }
+
+    // ----- per-occurrence completion -----
+
+    fn day(d: u32) -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(2026, 4, d).unwrap()
+    }
+
+    /// Two devices that both hold a synced daily `item`.
+    fn two_devices_with_daily_item(server: &MemoryTransport) -> (Store, Store, Item) {
+        let mut a = Store::open_in_memory().unwrap();
+        let mut b = Store::open_in_memory().unwrap();
+        let mut item = new_item("Pills");
+        item.recurrence = Some(crate::core::recurrence::Recurrence::daily());
+        let item = a.create_item(&item).unwrap();
+        engine().sync_once(&mut a, server).unwrap();
+        engine().sync_once(&mut b, server).unwrap();
+        (a, b, item)
+    }
+
+    fn sync_all(a: &mut Store, b: &mut Store, server: &MemoryTransport) {
+        engine().sync_once(a, server).unwrap();
+        engine().sync_once(b, server).unwrap();
+        engine().sync_once(a, server).unwrap();
+    }
+
+    #[test]
+    fn a_completed_occurrence_syncs_to_the_other_device() {
+        let server = MemoryTransport::new();
+        let (mut a, mut b, item) = two_devices_with_daily_item(&server);
+        a.set_occurrence_completed(item.id, day(3), true).unwrap();
+        sync_all(&mut a, &mut b, &server);
+
+        let id = OccurrenceState::id_for(item.id, day(3));
+        assert!(b.get_occurrence(id).unwrap().unwrap().completed);
+        assert_eq!(b.get_occurrence(id).unwrap(), a.get_occurrence(id).unwrap());
+        assert_eq!(
+            server.row_count(),
+            ItemField::ALL.len() + OccurrenceField::ALL.len()
+        );
+        // Undo on B reaches A as a normal field edit.
+        b.set_occurrence_completed(item.id, day(3), false).unwrap();
+        sync_all(&mut a, &mut b, &server);
+        assert!(!a.get_occurrence(id).unwrap().unwrap().completed);
+        assert!(a.list_conflicts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn two_devices_completing_the_same_occurrence_converge_without_a_conflict() {
+        let server = MemoryTransport::new();
+        let (mut a, mut b, item) = two_devices_with_daily_item(&server);
+        a.set_occurrence_completed(item.id, day(3), true).unwrap();
+        b.set_occurrence_completed(item.id, day(3), true).unwrap();
+
+        engine().sync_once(&mut a, &server).unwrap();
+        let report = engine().sync_once(&mut b, &server).unwrap();
+        engine().sync_once(&mut a, &server).unwrap();
+
+        assert_eq!(report.conflicts, 0);
+        for store in [&a, &b] {
+            assert!(store.list_conflicts().unwrap().is_empty());
+            assert_eq!(store.pending_outbox_count().unwrap(), 0);
+            assert_eq!(
+                store.completed_occurrences().unwrap(),
+                std::collections::HashSet::from([(item.id, day(3))])
+            );
+        }
+        // One record on the server, not one per device.
+        assert_eq!(
+            server.row_count(),
+            ItemField::ALL.len() + OccurrenceField::ALL.len()
+        );
+    }
+
+    #[test]
+    fn different_occurrences_completed_on_two_devices_merge() {
+        let server = MemoryTransport::new();
+        let (mut a, mut b, item) = two_devices_with_daily_item(&server);
+        a.set_occurrence_completed(item.id, day(3), true).unwrap();
+        b.set_occurrence_completed(item.id, day(4), true).unwrap();
+        sync_all(&mut a, &mut b, &server);
+
+        let both = std::collections::HashSet::from([(item.id, day(3)), (item.id, day(4))]);
+        for store in [&a, &b] {
+            assert!(store.list_conflicts().unwrap().is_empty());
+            assert_eq!(store.completed_occurrences().unwrap(), both);
+        }
+    }
+
+    #[test]
+    fn undo_versus_redo_of_the_same_occurrence_is_a_same_field_conflict() {
+        let server = MemoryTransport::new();
+        let (mut a, mut b, item) = two_devices_with_daily_item(&server);
+        a.set_occurrence_completed(item.id, day(3), true).unwrap();
+        sync_all(&mut a, &mut b, &server);
+        // Offline: A undoes it; B undoes and then redoes it.
+        a.set_occurrence_completed(item.id, day(3), false).unwrap();
+        b.set_occurrence_completed(item.id, day(3), false).unwrap();
+        b.set_occurrence_completed(item.id, day(3), true).unwrap();
+
+        engine().sync_once(&mut a, &server).unwrap();
+        let report = engine().sync_once(&mut b, &server).unwrap();
+
+        assert_eq!(report.conflicts, 1);
+        let conflict = b.list_conflicts().unwrap().remove(0);
+        assert_eq!(conflict.record_type, RecordType::Occurrence);
+        assert_eq!(
+            conflict.conflict,
+            Conflict::OccurrenceField(OccurrenceFieldConflict {
+                field: OccurrenceField::Completed,
+                local_value: serde_json::json!(true),
+                remote_value: serde_json::json!(false),
+            })
+        );
+        // Nothing overwritten until the user chooses.
+        let id = OccurrenceState::id_for(item.id, day(3));
+        assert!(b.get_occurrence(id).unwrap().unwrap().completed);
+
+        b.resolve_conflict(conflict.id, ConflictChoice::Remote)
+            .unwrap();
+        sync_all(&mut a, &mut b, &server);
+        for store in [&a, &b] {
+            assert!(!store.get_occurrence(id).unwrap().unwrap().completed);
+            assert!(store.list_conflicts().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn deleting_the_item_tombstones_its_occurrences_on_every_device() {
+        let server = MemoryTransport::new();
+        let (mut a, mut b, item) = two_devices_with_daily_item(&server);
+        a.set_occurrence_completed(item.id, day(3), true).unwrap();
+        sync_all(&mut a, &mut b, &server);
+
+        a.soft_delete_item(item.id).unwrap();
+        sync_all(&mut a, &mut b, &server);
+
+        let id = OccurrenceState::id_for(item.id, day(3));
+        assert!(b.get_item(item.id).unwrap().unwrap().deleted);
+        assert!(b.get_occurrence(id).unwrap().unwrap().deleted);
+        assert!(b.completed_occurrences().unwrap().is_empty());
+        assert!(b.list_conflicts().unwrap().is_empty());
     }
 
     #[test]

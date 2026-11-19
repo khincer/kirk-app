@@ -1,0 +1,219 @@
+{
+  "description": "Golden occurrence vectors shared by the Rust core (src-tauri/src/commands/golden.rs) and the in-memory adapter (src/shared/api/recurrenceGolden.test.ts). `item` is an editor input (kind and title are filled in by the tests). `next` cases ask for the occurrences strictly after `after`; `ends: true` means none follows the last expected one. `range` cases ask for occurrences with from <= at < to.",
+  "next": [
+    {
+      "name": "one-off item occurs once",
+      "item": { "localDate": "2026-01-10", "localTime": "08:00", "timeZone": "UTC", "timeMode": "fixed" },
+      "currentTz": "UTC",
+      "after": "2026-01-01T00:00:00Z",
+      "expected": ["2026-01-10T08:00:00Z"],
+      "ends": true
+    },
+    {
+      "name": "one-off item in the past has no next occurrence",
+      "item": { "localDate": "2026-01-10", "localTime": "08:00", "timeZone": "UTC", "timeMode": "fixed" },
+      "currentTz": "UTC",
+      "after": "2026-01-10T08:00:00Z",
+      "expected": [],
+      "ends": true
+    },
+    {
+      "name": "daily fixed keeps the local time in its zone",
+      "item": {
+        "localDate": "2026-01-10", "localTime": "08:00", "timeZone": "Europe/Madrid", "timeMode": "fixed",
+        "recurrence": { "frequency": "daily" }
+      },
+      "currentTz": "UTC",
+      "after": "2026-01-01T00:00:00Z",
+      "expected": ["2026-01-10T07:00:00Z", "2026-01-11T07:00:00Z", "2026-01-12T07:00:00Z"]
+    },
+    {
+      "name": "daily fixed across the spring DST change in Madrid",
+      "item": {
+        "localDate": "2026-01-10", "localTime": "08:00", "timeZone": "Europe/Madrid", "timeMode": "fixed",
+        "recurrence": { "frequency": "daily" }
+      },
+      "currentTz": "UTC",
+      "after": "2026-03-27T12:00:00Z",
+      "expected": ["2026-03-28T07:00:00Z", "2026-03-29T06:00:00Z", "2026-03-30T06:00:00Z"]
+    },
+    {
+      "name": "daily in a zone ahead of UTC starts on its own local date",
+      "item": {
+        "localDate": "2026-01-10", "localTime": "07:00", "timeZone": "Pacific/Auckland", "timeMode": "fixed",
+        "recurrence": { "frequency": "daily" }
+      },
+      "currentTz": "UTC",
+      "after": "2026-01-09T00:00:00Z",
+      "expected": ["2026-01-09T18:00:00Z", "2026-01-10T18:00:00Z"]
+    },
+    {
+      "name": "weekly picks the selected weekdays",
+      "item": {
+        "localDate": "2026-01-05", "localTime": "09:00", "timeZone": "UTC", "timeMode": "fixed",
+        "recurrence": { "frequency": "weekly", "weekdays": ["mon", "wed"] }
+      },
+      "currentTz": "UTC",
+      "after": "2026-01-05T10:00:00Z",
+      "expected": ["2026-01-07T09:00:00Z", "2026-01-12T09:00:00Z", "2026-01-14T09:00:00Z"]
+    },
+    {
+      "name": "weekly never occurs before the start date",
+      "item": {
+        "localDate": "2026-01-07", "localTime": "09:00", "timeZone": "UTC", "timeMode": "fixed",
+        "recurrence": { "frequency": "weekly", "weekdays": ["mon"] }
+      },
+      "currentTz": "UTC",
+      "after": "2025-12-01T00:00:00Z",
+      "expected": ["2026-01-12T09:00:00Z", "2026-01-19T09:00:00Z"]
+    },
+    {
+      "name": "monthly on the 31st clamps to the end of shorter months",
+      "item": {
+        "localDate": "2026-01-31", "localTime": "10:00", "timeZone": "UTC", "timeMode": "fixed",
+        "recurrence": { "frequency": "monthly", "day": 31 }
+      },
+      "currentTz": "UTC",
+      "after": "2026-01-01T00:00:00Z",
+      "expected": [
+        "2026-01-31T10:00:00Z", "2026-02-28T10:00:00Z", "2026-03-31T10:00:00Z",
+        "2026-04-30T10:00:00Z", "2026-05-31T10:00:00Z"
+      ]
+    },
+    {
+      "name": "monthly starting after the day moves to the next month",
+      "item": {
+        "localDate": "2026-01-20", "localTime": "10:00", "timeZone": "UTC", "timeMode": "fixed",
+        "recurrence": { "frequency": "monthly", "day": 15 }
+      },
+      "currentTz": "UTC",
+      "after": "2026-01-01T00:00:00Z",
+      "expected": ["2026-02-15T10:00:00Z", "2026-03-15T10:00:00Z"]
+    },
+    {
+      "name": "yearly on Feb 29 clamps to Feb 28 in non-leap years",
+      "item": {
+        "localDate": "2028-02-29", "localTime": "12:00", "timeZone": "UTC", "timeMode": "fixed",
+        "recurrence": { "frequency": "yearly", "month": 2, "day": 29 }
+      },
+      "currentTz": "UTC",
+      "after": "2028-01-01T00:00:00Z",
+      "expected": [
+        "2028-02-29T12:00:00Z", "2029-02-28T12:00:00Z", "2030-02-28T12:00:00Z",
+        "2031-02-28T12:00:00Z", "2032-02-29T12:00:00Z"
+      ]
+    },
+    {
+      "name": "the end date is inclusive",
+      "item": {
+        "localDate": "2026-01-10", "localTime": "07:00", "timeZone": "UTC", "timeMode": "fixed",
+        "recurrence": { "frequency": "daily", "until": "2026-01-12" }
+      },
+      "currentTz": "UTC",
+      "after": "2026-01-01T00:00:00Z",
+      "expected": ["2026-01-10T07:00:00Z", "2026-01-11T07:00:00Z", "2026-01-12T07:00:00Z"],
+      "ends": true
+    },
+    {
+      "name": "the end date is a day in the item's own zone",
+      "item": {
+        "localDate": "2026-01-10", "localTime": "23:30", "timeZone": "America/New_York", "timeMode": "fixed",
+        "recurrence": { "frequency": "daily", "until": "2026-01-11" }
+      },
+      "currentTz": "UTC",
+      "after": "2026-01-01T00:00:00Z",
+      "expected": ["2026-01-11T04:30:00Z", "2026-01-12T04:30:00Z"],
+      "ends": true
+    },
+    {
+      "name": "floating keeps the wall-clock time in the current zone after a zone change",
+      "item": {
+        "localDate": "2026-01-10", "localTime": "08:00", "timeZone": "Europe/Madrid", "timeMode": "floating",
+        "recurrence": { "frequency": "daily" }
+      },
+      "currentTz": "America/New_York",
+      "after": "2026-01-15T00:00:00Z",
+      "expected": ["2026-01-15T13:00:00Z", "2026-01-16T13:00:00Z"]
+    },
+    {
+      "name": "fixed keeps its instant after a zone change",
+      "item": {
+        "localDate": "2026-01-10", "localTime": "08:00", "timeZone": "Europe/Madrid", "timeMode": "fixed",
+        "recurrence": { "frequency": "daily" }
+      },
+      "currentTz": "America/New_York",
+      "after": "2026-01-15T00:00:00Z",
+      "expected": ["2026-01-15T07:00:00Z", "2026-01-16T07:00:00Z"]
+    },
+    {
+      "name": "floating follows the DST change of the current zone",
+      "item": {
+        "localDate": "2026-03-27", "localTime": "09:00", "timeZone": "Europe/Madrid", "timeMode": "floating",
+        "recurrence": { "frequency": "daily" }
+      },
+      "currentTz": "Europe/London",
+      "after": "2026-03-28T00:00:00Z",
+      "expected": ["2026-03-28T09:00:00Z", "2026-03-29T08:00:00Z", "2026-03-30T08:00:00Z"]
+    },
+    {
+      "name": "a time skipped by a DST gap moves forward by the gap",
+      "item": {
+        "localDate": "2026-03-07", "localTime": "02:30", "timeZone": "America/New_York", "timeMode": "fixed",
+        "recurrence": { "frequency": "daily" }
+      },
+      "currentTz": "UTC",
+      "after": "2026-03-07T00:00:00Z",
+      "expected": ["2026-03-07T07:30:00Z", "2026-03-08T07:30:00Z", "2026-03-09T06:30:00Z"]
+    },
+    {
+      "name": "a time repeated by a DST overlap picks the earlier instant",
+      "item": {
+        "localDate": "2026-10-31", "localTime": "01:30", "timeZone": "America/New_York", "timeMode": "fixed",
+        "recurrence": { "frequency": "daily" }
+      },
+      "currentTz": "UTC",
+      "after": "2026-10-31T06:00:00Z",
+      "expected": ["2026-11-01T05:30:00Z", "2026-11-02T06:30:00Z"]
+    }
+  ],
+  "range": [
+    {
+      "name": "every occurrence of a weekly item inside a week",
+      "item": {
+        "localDate": "2026-11-02", "localTime": "07:00", "timeZone": "Europe/Madrid", "timeMode": "floating",
+        "recurrence": { "frequency": "weekly", "weekdays": ["mon", "wed", "fri"] }
+      },
+      "currentTz": "Europe/Madrid",
+      "from": "2026-11-15T23:00:00Z",
+      "to": "2026-11-22T23:00:00Z",
+      "expected": ["2026-11-16T06:00:00Z", "2026-11-18T06:00:00Z", "2026-11-20T06:00:00Z"]
+    },
+    {
+      "name": "a one-off item inside the range is included even when past",
+      "item": { "localDate": "2026-11-16", "localTime": "07:00", "timeZone": "Europe/Madrid", "timeMode": "floating" },
+      "currentTz": "Europe/Madrid",
+      "from": "2026-11-14T23:00:00Z",
+      "to": "2026-11-21T23:00:00Z",
+      "expected": ["2026-11-16T06:00:00Z"]
+    },
+    {
+      "name": "a one-off item outside the range is left out",
+      "item": { "localDate": "2026-11-16", "localTime": "07:00", "timeZone": "Europe/Madrid", "timeMode": "floating" },
+      "currentTz": "Europe/Madrid",
+      "from": "2026-11-17T00:00:00Z",
+      "to": "2026-11-21T23:00:00Z",
+      "expected": []
+    },
+    {
+      "name": "the range includes its start and excludes its end",
+      "item": {
+        "localDate": "2026-11-01", "localTime": "00:00", "timeZone": "UTC", "timeMode": "fixed",
+        "recurrence": { "frequency": "daily" }
+      },
+      "currentTz": "UTC",
+      "from": "2026-11-16T00:00:00Z",
+      "to": "2026-11-18T00:00:00Z",
+      "expected": ["2026-11-16T00:00:00Z", "2026-11-17T00:00:00Z"]
+    }
+  ]
+}

@@ -9,15 +9,18 @@ use serde_json::Value as Json;
 use uuid::Uuid;
 
 use super::{
-    RecordType, STATE_LAST_HLC, STATE_SERVER_CURSOR, Store, StoreError, StoreResult,
+    DATE_FORMAT, RecordType, STATE_LAST_HLC, STATE_SERVER_CURSOR, Store, StoreError, StoreResult,
     enqueue_outbox, get_state, parse_hlc, parse_hlc_col, parse_uuid, put_state, query_category,
-    query_item, write_category, write_item,
+    query_item, query_occurrence, write_category, write_item, write_occurrence,
 };
 use crate::core::domain::{
-    Category, CategoryField, Item, ItemField, ItemFieldValue, ItemKind, TimeMode,
+    Category, CategoryField, FieldRevs, Item, ItemField, ItemFieldValue, ItemKind, OccurrenceField,
+    OccurrenceState, TimeMode,
 };
 use crate::core::hlc::Hlc;
-use crate::core::merge::{CategoryFieldConflict, Conflict, FieldConflict, Side};
+use crate::core::merge::{
+    CategoryFieldConflict, Conflict, FieldConflict, OccurrenceFieldConflict, Side,
+};
 
 /// One field value as held by the server.
 #[derive(Debug, Clone, PartialEq)]
@@ -262,6 +265,10 @@ fn field_names(record_type: RecordType) -> Vec<&'static str> {
             .into_iter()
             .map(CategoryField::as_str)
             .collect(),
+        RecordType::Occurrence => OccurrenceField::ALL
+            .into_iter()
+            .map(OccurrenceField::as_str)
+            .collect(),
     }
 }
 
@@ -270,8 +277,30 @@ fn deleted_json(record_type: RecordType, deleted: bool) -> Json {
         RecordType::Item => {
             serde_json::to_value(ItemFieldValue::Deleted(deleted)).unwrap_or(Json::Bool(deleted))
         }
-        RecordType::Category => Json::Bool(deleted),
+        RecordType::Category | RecordType::Occurrence => Json::Bool(deleted),
     }
+}
+
+/// An occurrence state from its synced JSON fields (revisions not set).
+fn occurrence_from_map(id: Uuid, map: &FieldMap) -> StoreResult<OccurrenceState> {
+    let text = |field: OccurrenceField| -> StoreResult<String> {
+        Ok(serde_json::from_value(map.value(field.as_str())?.clone())?)
+    };
+    let flag = |field: OccurrenceField| -> StoreResult<bool> {
+        Ok(serde_json::from_value(map.value(field.as_str())?.clone())?)
+    };
+    let item_id = text(OccurrenceField::ItemId)?;
+    let date = text(OccurrenceField::OccurrenceDate)?;
+    Ok(OccurrenceState {
+        id,
+        item_id: Uuid::parse_str(&item_id)
+            .map_err(|_| StoreError::InvalidRemote(format!("invalid item id {item_id:?}")))?,
+        date: chrono::NaiveDate::parse_from_str(&date, DATE_FORMAT)
+            .map_err(|_| StoreError::InvalidRemote(format!("invalid date {date:?}")))?,
+        completed: flag(OccurrenceField::Completed)?,
+        deleted: flag(OccurrenceField::Deleted)?,
+        revs: FieldRevs::new(),
+    })
 }
 
 fn load_record(
@@ -307,6 +336,18 @@ fn load_record(
                     .insert(field.as_str().into(), category.field_json(field));
             }
             for (field, rev) in category.revs.iter() {
+                map.revs.insert(field.as_str().into(), rev.clone());
+            }
+        }
+        RecordType::Occurrence => {
+            let Some(occurrence) = query_occurrence(conn, id)? else {
+                return Ok(None);
+            };
+            for field in OccurrenceField::ALL {
+                map.values
+                    .insert(field.as_str().into(), occurrence.field_json(field));
+            }
+            for (field, rev) in occurrence.revs.iter() {
                 map.revs.insert(field.as_str().into(), rev.clone());
             }
         }
@@ -363,6 +404,15 @@ fn save_record(
                 }
             }
             write_category(conn, &category)
+        }
+        RecordType::Occurrence => {
+            let mut occurrence = occurrence_from_map(id, map)?;
+            for field in OccurrenceField::ALL {
+                if let Some(rev) = map.revs.get(field.as_str()) {
+                    occurrence.revs.set(field, rev.clone());
+                }
+            }
+            write_occurrence(conn, &occurrence)
         }
     }
 }
@@ -457,6 +507,11 @@ fn field_conflict(
             local_value: local.clone(),
             remote_value: remote.clone(),
         }),
+        RecordType::Occurrence => Conflict::OccurrenceField(OccurrenceFieldConflict {
+            field: OccurrenceField::parse(field).ok_or_else(unknown)?,
+            local_value: local.clone(),
+            remote_value: remote.clone(),
+        }),
     })
 }
 
@@ -471,6 +526,13 @@ fn delete_conflict(record_type: RecordType, deleted_side: Side, edited: &[String
             edited_fields: edited
                 .iter()
                 .filter_map(|f| CategoryField::parse(f))
+                .collect(),
+        },
+        RecordType::Occurrence => Conflict::OccurrenceDeleteVsEdit {
+            deleted_side,
+            edited_fields: edited
+                .iter()
+                .filter_map(|f| OccurrenceField::parse(f))
                 .collect(),
         },
     }
@@ -575,8 +637,9 @@ fn apply_record(
                 // Keep a delete-vs-edit description; refresh field values.
                 Some((
                     _,
-                    detail
-                    @ (Conflict::DeleteVsEdit { .. } | Conflict::CategoryDeleteVsEdit { .. }),
+                    detail @ (Conflict::DeleteVsEdit { .. }
+                    | Conflict::CategoryDeleteVsEdit { .. }
+                    | Conflict::OccurrenceDeleteVsEdit { .. }),
                 )) => detail.clone(),
                 _ => field_conflict(record_type, field, &local_value, &r.value)?,
             };

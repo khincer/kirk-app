@@ -10,7 +10,7 @@ import { Icon } from "../../shared/ui/Icon";
 import { PageHeading } from "../../shared/ui/PageHeading";
 import { StateMessage } from "../../shared/ui/StateMessage";
 import { Timeline } from "../../shared/ui/Timeline";
-import { occurrencesOn, timelineEntries } from "./dayPlan";
+import { dayRange, occurrencesOn, timelineEntries } from "./dayPlan";
 
 const COMING_UP = 5;
 
@@ -24,14 +24,15 @@ export function AgendaPage({ day }: { day: string | null }) {
   const selected = day ?? today;
   const week = weekDates(selected);
 
+  const weekStart = week[0];
   const data = useAsync(
     () =>
       Promise.all([
-        api.listItems({ filter: "all" }),
+        api.occurrencesInRange(dayRange(weekStart, addDays(weekStart, 6), tz)),
         api.listItems({ filter: "upcoming" }),
         api.listCategories(),
-      ]).then(([all, upcoming, categories]) => ({ all, upcoming, categories })),
-    [api, version],
+      ]).then(([occurrences, upcoming, categories]) => ({ occurrences, upcoming, categories })),
+    [api, version, weekStart, tz],
   );
 
   const open = (item: Item) => openEditor({ itemId: item.id });
@@ -74,8 +75,8 @@ export function AgendaPage({ day }: { day: string | null }) {
     );
   }
 
-  const { all, upcoming, categories } = data.data;
-  const perDay = week.map((date) => occurrencesOn(all, date, tz));
+  const { occurrences, upcoming, categories } = data.data;
+  const perDay = week.map((date) => occurrencesOn(occurrences, date, tz));
   const weekTotal = perDay.reduce((n, list) => n + list.length, 0);
   const dayItems = perDay[week.indexOf(selected)];
   const range = `${formatDate(week[0], { month: "short", day: "numeric" })} to ${formatDate(week[6], {

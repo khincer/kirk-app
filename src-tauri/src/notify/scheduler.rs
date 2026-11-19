@@ -220,11 +220,12 @@ impl Scheduler {
         let now = self.now();
         let tz = self.zone.current();
         let policy = self.policy;
-        let (items, last_run, fired) = self.store.with_store(|store| {
+        let (items, last_run, fired, done) = self.store.with_store(|store| {
             Ok((
                 store.list_items()?,
                 store.notify_last_run()?,
                 store.fired_since(now - policy.lookback)?,
+                store.completed_occurrences()?,
             ))
         })?;
         let fired: HashSet<Occurrence> = fired
@@ -232,7 +233,7 @@ impl Scheduler {
             .map(|(item_id, at)| Occurrence { item_id, at })
             .collect();
 
-        let plan = plan::plan(&items, now, tz, last_run, &fired, &policy);
+        let plan = plan::plan(&items, now, tz, last_run, &fired, &done, &policy);
 
         let record: Vec<_> = plan.fired.iter().map(|o| (o.item_id, o.at)).collect();
         self.store
@@ -398,6 +399,28 @@ mod tests {
         rig.scheduler.tick().unwrap();
         assert_eq!(rig.shown().len(), 1);
         assert!(!rig.notifier.store_was_locked_while_showing());
+    }
+
+    #[test]
+    fn an_occurrence_marked_done_ahead_of_time_does_not_fire() {
+        let rig = Rig::new();
+        let pills = rig.add(
+            "Pills",
+            start() + TimeDelta::minutes(1),
+            Some(Recurrence::daily()),
+        );
+        rig.scheduler.tick().unwrap();
+        lock(&rig.store)
+            .set_occurrence_completed(pills.id, start().date_naive(), true)
+            .unwrap();
+
+        rig.advance(TimeDelta::minutes(1));
+        // Already done today: the next reminder is tomorrow's.
+        assert_eq!(
+            rig.scheduler.tick().unwrap(),
+            Some(start() + TimeDelta::days(1) + TimeDelta::minutes(1))
+        );
+        assert!(rig.shown().is_empty());
     }
 
     #[test]

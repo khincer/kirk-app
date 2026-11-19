@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { App } from "../../app/App";
 import { createInMemoryApi, defaultCategories, type InMemoryOptions } from "../../shared/api/inMemoryApi";
 import type { NotificationStatus } from "../../shared/api/types";
-import { memoryPreferenceStore } from "../../shared/preferences/preferences";
 import { describeReminders } from "./reminderText";
 
 const ZONE = "Europe/Madrid";
@@ -42,7 +41,7 @@ async function setup(options: InMemoryOptions = {}) {
     }),
     ...options,
   });
-  render(<App env={{ api, zone: () => ZONE, now: () => NOW, preferences: memoryPreferenceStore() }} />);
+  render(<App env={{ api, zone: () => ZONE, now: () => NOW }} />);
   await screen.findByRole("navigation", { name: "Main" });
   return { api, user: userEvent.setup() };
 }

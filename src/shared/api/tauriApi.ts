@@ -15,6 +15,8 @@ import {
   type ItemInput,
   type ListQuery,
   type NotificationStatus,
+  type Occurrence,
+  type OccurrenceRangeQuery,
   type OccurrencesQuery,
   type OrganizerApi,
   type Session,
@@ -60,9 +62,18 @@ export function createTauriApi(currentZone: () => string): OrganizerApi {
       call<Item>("update_item", { id, input, currentTz: currentZone() }),
     setCompleted: (id, completed) =>
       call<Item>("set_completed", { id, completed, currentTz: currentZone() }),
+    setOccurrenceCompleted: (id, occurrenceAt, completed) =>
+      call<Item>("set_occurrence_completed", {
+        id,
+        occurrenceAt,
+        completed,
+        currentTz: currentZone(),
+      }),
     deleteItem: (id) => call<void>("delete_item", { id }),
     nextOccurrences: (query: OccurrencesQuery) =>
       call<string[]>("next_occurrences", { query: { ...query, currentTz: currentZone() } }),
+    occurrencesInRange: (query: OccurrenceRangeQuery) =>
+      call<Occurrence[]>("occurrences_in_range", { query: { ...query, currentTz: currentZone() } }),
     listCategories: () => call<Category[]>("list_categories"),
     createCategory: (input: CategoryInput) => call<Category>("create_category", { input }),
     updateCategory: (id, input) => call<Category>("update_category", { id, input }),

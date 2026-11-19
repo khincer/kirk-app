@@ -4,9 +4,14 @@
 //! Set `KIRK_REQUIRE_SUPABASE=1` to fail instead of skipping. See
 //! `docs/sync.md` for how to run them.
 
-use chrono::{TimeZone, Utc};
-use kirk_app_lib::core::domain::{Item, ItemField, ItemFieldValue, ItemKind, TimeMode};
+use std::collections::HashSet;
+
+use chrono::{NaiveDate, TimeZone, Utc};
+use kirk_app_lib::core::domain::{
+    Item, ItemField, ItemFieldValue, ItemKind, OccurrenceField, OccurrenceState, TimeMode,
+};
 use kirk_app_lib::core::merge::Conflict;
+use kirk_app_lib::core::recurrence::Recurrence;
 use kirk_app_lib::core::store::{ConflictChoice, PushChange, RecordType, Store};
 use kirk_app_lib::sync::{
     AuthClient, Session, SupabaseTransport, SyncEngine, SyncError, SyncTransport,
@@ -230,6 +235,52 @@ fn same_field_conflict_is_surfaced_and_resolvable() {
         "Dentist 11:00"
     );
     assert_eq!(d1.get_item(item.id).unwrap(), d2.get_item(item.id).unwrap());
+}
+
+/// Needs the `occurrence` record type on the server
+/// (`supabase/migrations/*_occurrence_record_type.sql`).
+#[test]
+fn completed_occurrences_sync_as_their_own_records_and_converge() {
+    let Some(env) = env() else { return };
+    let (session, ..) = env.new_user();
+    let transport = env.transport(&session);
+    let mut daily = new_item("Pills");
+    daily.recurrence = Some(Recurrence::daily());
+    let mut d1 = Store::open_in_memory().unwrap();
+    let mut d2 = Store::open_in_memory().unwrap();
+    let item = d1.create_item(&daily).unwrap();
+    let engine = SyncEngine::default();
+    engine.sync_once(&mut d1, &transport).unwrap();
+    engine.sync_once(&mut d2, &transport).unwrap();
+
+    // Both devices mark the same day done, and each another day.
+    let day = |d| NaiveDate::from_ymd_opt(2026, 5, d).unwrap();
+    d1.set_occurrence_completed(item.id, day(5), true).unwrap();
+    d1.set_occurrence_completed(item.id, day(6), true).unwrap();
+    d2.set_occurrence_completed(item.id, day(5), true).unwrap();
+    d2.set_occurrence_completed(item.id, day(7), true).unwrap();
+
+    engine.sync_once(&mut d1, &transport).unwrap();
+    let report = engine.sync_once(&mut d2, &transport).unwrap();
+    engine.sync_once(&mut d1, &transport).unwrap();
+
+    assert_eq!(report.conflicts, 0);
+    let expected = HashSet::from([(item.id, day(5)), (item.id, day(6)), (item.id, day(7))]);
+    for device in [&d1, &d2] {
+        assert_eq!(device.completed_occurrences().unwrap(), expected);
+        assert!(device.list_conflicts().unwrap().is_empty());
+        assert_eq!(device.pending_outbox_count().unwrap(), 0);
+    }
+    let rows = transport.pull(0, 1000).unwrap();
+    let occurrence_rows = rows
+        .iter()
+        .filter(|r| r.record_type == RecordType::Occurrence)
+        .count();
+    assert_eq!(occurrence_rows, 3 * OccurrenceField::ALL.len());
+    assert!(
+        rows.iter()
+            .any(|r| r.record_id == OccurrenceState::id_for(item.id, day(5)))
+    );
 }
 
 #[test]

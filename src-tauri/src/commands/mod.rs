@@ -14,6 +14,8 @@ pub mod seed;
 pub mod service;
 
 #[cfg(test)]
+mod golden;
+#[cfg(test)]
 mod tests;
 
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -123,6 +125,26 @@ pub fn set_completed(
 }
 
 #[tauri::command]
+pub fn set_occurrence_completed(
+    state: State<'_, AppState>,
+    id: String,
+    occurrence_at: String,
+    completed: bool,
+    current_tz: String,
+) -> CommandResult<ItemDto> {
+    state.mutate(|store| {
+        service::set_occurrence_completed(
+            store,
+            &id,
+            &occurrence_at,
+            completed,
+            &current_tz,
+            Utc::now(),
+        )
+    })
+}
+
+#[tauri::command]
 pub fn delete_item(state: State<'_, AppState>, id: String) -> CommandResult<()> {
     state.mutate(|store| service::delete_item(store, &id))
 }
@@ -133,6 +155,14 @@ pub fn next_occurrences(
     query: OccurrencesQuery,
 ) -> CommandResult<Vec<String>> {
     service::next_occurrences(&*state.lock()?, &query, Utc::now())
+}
+
+#[tauri::command]
+pub fn occurrences_in_range(
+    state: State<'_, AppState>,
+    query: OccurrenceRangeQuery,
+) -> CommandResult<Vec<OccurrenceDto>> {
+    service::occurrences_in_range(&*state.lock()?, &query, Utc::now())
 }
 
 #[tauri::command]

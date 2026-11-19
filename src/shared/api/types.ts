@@ -42,8 +42,12 @@ export interface Item {
   timeZone: string;
   timeMode: TimeMode;
   recurrence: Recurrence | null;
+  /** A one-off item is done; a repeating one has ended as a whole (occurrences are marked one by one). */
   completed: boolean;
-  /** Next due instant (RFC 3339 UTC); past for overdue one-off items, null once a recurrence ended. */
+  /**
+   * Next due instant (RFC 3339 UTC): past for overdue one-off items, the next
+   * occurrence not marked done for repeating ones, null once a recurrence ended.
+   */
   dueAt: string | null;
 }
 
@@ -67,7 +71,8 @@ export interface CategoryInput {
 
 export interface Conflict {
   id: number;
-  recordType: "item" | "category";
+  /** `occurrence`: the done state of one occurrence of a repeating item. */
+  recordType: "item" | "category" | "occurrence";
   recordId: string;
   recordTitle: string;
   fieldLabel: string;
@@ -89,6 +94,21 @@ export type ConflictKeep = ConflictSide;
 export type OccurrencesQuery =
   | { itemId: string; count: number }
   | { draft: ItemInput; count: number };
+
+/** Instants are RFC 3339; `from` is inclusive, `to` exclusive. */
+export interface OccurrenceRangeQuery {
+  from: string;
+  to: string;
+}
+
+/** One occurrence of a live item. */
+export interface Occurrence {
+  item: Item;
+  /** RFC 3339 UTC. */
+  at: string;
+  /** This occurrence is done (a repeating item's occurrences are marked one by one). */
+  completed: boolean;
+}
 
 export type ErrorCode =
   | "validation"
@@ -228,9 +248,13 @@ export interface OrganizerApi {
   createItem(input: ItemInput): Promise<Item>;
   updateItem(id: string, input: ItemInput): Promise<Item>;
   setCompleted(id: string, completed: boolean): Promise<Item>;
+  /** Marks one occurrence (`occurrenceAt`, RFC 3339) of a repeating item done or not done. */
+  setOccurrenceCompleted(id: string, occurrenceAt: string, completed: boolean): Promise<Item>;
   deleteItem(id: string): Promise<void>;
   /** Next `count` occurrences (RFC 3339 UTC) of a stored item or an unsaved draft. */
   nextOccurrences(query: OccurrencesQuery): Promise<string[]>;
+  /** Every occurrence of every live item in the range, earliest first, past ones included. */
+  occurrencesInRange(query: OccurrenceRangeQuery): Promise<Occurrence[]>;
   listCategories(): Promise<Category[]>;
   createCategory(input: CategoryInput): Promise<Category>;
   updateCategory(id: string, input: CategoryInput): Promise<Category>;

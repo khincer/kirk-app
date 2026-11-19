@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { App } from "../../app/App";
 import { createInMemoryApi, defaultCategories, type InMemoryOptions } from "../../shared/api/inMemoryApi";
 import type { ItemInput, OrganizerApi } from "../../shared/api/types";
-import { memoryPreferenceStore } from "../../shared/preferences/preferences";
 
 const ZONE = "Europe/Madrid";
 const NOW = new Date("2026-11-17T09:00:00Z");
@@ -20,7 +19,7 @@ function setup(options: InMemoryOptions = {}) {
     network,
   });
   render(
-    <App env={{ api, zone: () => ZONE, now: () => NOW, preferences: memoryPreferenceStore() }} />,
+    <App env={{ api, zone: () => ZONE, now: () => NOW }} />,
   );
   return { api, network, user: userEvent.setup() };
 }

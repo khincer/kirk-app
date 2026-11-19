@@ -4,16 +4,18 @@
 //! the HLC revision of each changed field, appends one outbox entry per changed
 //! field and persists the clock, so a crash can never leave them out of step.
 
+use std::collections::HashSet;
 use std::path::Path;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use chrono_tz::Tz;
 use rusqlite::types::{Type, Value};
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 use uuid::Uuid;
 
 use super::domain::{
-    Category, CategoryField, FieldRevs, Item, ItemField, ItemKind, TimeMode, ValidationError,
+    Category, CategoryField, FieldRevs, Item, ItemField, ItemKind, OccurrenceField,
+    OccurrenceState, TimeMode, ValidationError,
 };
 use super::hlc::{Hlc, HlcClock};
 use super::merge::Conflict;
@@ -68,6 +70,8 @@ pub type StoreResult<T> = Result<T, StoreError>;
 pub enum RecordType {
     Item,
     Category,
+    /// The done state of one occurrence of a recurring item.
+    Occurrence,
 }
 
 impl RecordType {
@@ -75,11 +79,12 @@ impl RecordType {
         match self {
             Self::Item => "item",
             Self::Category => "category",
+            Self::Occurrence => "occurrence",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        [Self::Item, Self::Category]
+        [Self::Item, Self::Category, Self::Occurrence]
             .into_iter()
             .find(|t| t.as_str() == s)
     }
@@ -221,6 +226,23 @@ CREATE TABLE github_cache (
     value TEXT NOT NULL
 );
 "#,
+    r#"
+-- Done state of single occurrences of recurring items, synced as records of
+-- type `occurrence`. The id is derived from (item_id, occurrence_date), so
+-- devices completing the same occurrence write the same record.
+CREATE TABLE occurrences (
+    id                  TEXT PRIMARY KEY NOT NULL,
+    item_id             TEXT NOT NULL,
+    item_id_rev         TEXT,
+    occurrence_date     TEXT NOT NULL,
+    occurrence_date_rev TEXT,
+    completed           INTEGER NOT NULL DEFAULT 0,
+    completed_rev       TEXT,
+    deleted             INTEGER NOT NULL DEFAULT 0,
+    deleted_rev         TEXT
+);
+CREATE INDEX occurrences_by_item ON occurrences (item_id);
+"#,
 ];
 
 const STATE_NODE_ID: &str = "node_id";
@@ -338,41 +360,41 @@ impl Store {
         let existing = self
             .get_item(item.id)?
             .ok_or(StoreError::NotFound(item.id))?;
-        let changed: Vec<ItemField> = ItemField::ALL
+        if !ItemField::ALL
             .into_iter()
-            .filter(|&f| existing.field_value(f) != item.field_value(f))
-            .collect();
-        if changed.is_empty() {
+            .any(|f| existing.field_value(f) != item.field_value(f))
+        {
             return Ok(existing);
         }
         let rev = self.tick();
-        let mut updated = existing;
-        for &field in &changed {
-            updated.set_field_value(item.field_value(field));
-            updated.revs.set(field, rev.clone());
-        }
         let tx = self.conn.transaction()?;
-        write_item(&tx, &updated)?;
-        for field in changed {
-            let value = serde_json::to_string(&updated.field_value(field))?;
-            enqueue_outbox(
-                &tx,
-                RecordType::Item,
-                updated.id,
-                field.as_str(),
-                &rev,
-                &value,
-            )?;
-        }
+        let updated = write_item_changes(&tx, existing, item, &rev)?;
         put_state(&tx, STATE_LAST_HLC, &rev.to_sortable_string())?;
         tx.commit()?;
         Ok(updated)
     }
 
+    /// Tombstones the item and, in the same transaction, the done states of
+    /// its occurrences.
     pub fn soft_delete_item(&mut self, id: Uuid) -> StoreResult<Item> {
-        let mut item = self.get_item(id)?.ok_or(StoreError::NotFound(id))?;
-        item.deleted = true;
-        self.update_item(&item)
+        let existing = self.get_item(id)?.ok_or(StoreError::NotFound(id))?;
+        if existing.deleted {
+            return Ok(existing);
+        }
+        let mut deleted = existing.clone();
+        deleted.deleted = true;
+        let occurrences = self.item_occurrences(id)?;
+        let rev = self.tick();
+        let tx = self.conn.transaction()?;
+        let updated = write_item_changes(&tx, existing, &deleted, &rev)?;
+        for occurrence in occurrences.into_iter().filter(|o| !o.deleted) {
+            let mut tombstone = occurrence.clone();
+            tombstone.deleted = true;
+            write_occurrence_changes(&tx, occurrence, &tombstone, &rev)?;
+        }
+        put_state(&tx, STATE_LAST_HLC, &rev.to_sortable_string())?;
+        tx.commit()?;
+        Ok(updated)
     }
 
     /// Returns the item even if it is tombstoned.
@@ -391,6 +413,90 @@ impl Store {
             .query_map([], item_from_row)?
             .collect::<Result<_, _>>()?;
         Ok(items)
+    }
+
+    // ----- occurrence states -----
+
+    /// Marks one occurrence of a live item done or not done. The first change
+    /// of an occurrence creates its record; later ones are field edits (an
+    /// undo is `completed = false`, not a deletion).
+    pub fn set_occurrence_completed(
+        &mut self,
+        item_id: Uuid,
+        date: NaiveDate,
+        completed: bool,
+    ) -> StoreResult<OccurrenceState> {
+        if !self.get_item(item_id)?.is_some_and(|i| !i.deleted) {
+            return Err(StoreError::NotFound(item_id));
+        }
+        let id = OccurrenceState::id_for(item_id, date);
+        let Some(existing) = self.get_occurrence(id)? else {
+            let rev = self.tick();
+            let mut stored = OccurrenceState::new(item_id, date, completed);
+            for field in OccurrenceField::ALL {
+                stored.revs.set(field, rev.clone());
+            }
+            let tx = self.conn.transaction()?;
+            write_occurrence(&tx, &stored)?;
+            for field in OccurrenceField::ALL {
+                let value = stored.field_json(field).to_string();
+                enqueue_outbox(
+                    &tx,
+                    RecordType::Occurrence,
+                    stored.id,
+                    field.as_str(),
+                    &rev,
+                    &value,
+                )?;
+            }
+            put_state(&tx, STATE_LAST_HLC, &rev.to_sortable_string())?;
+            tx.commit()?;
+            return Ok(stored);
+        };
+        let mut wanted = existing.clone();
+        wanted.completed = completed;
+        wanted.deleted = false;
+        if wanted == existing {
+            return Ok(existing);
+        }
+        let rev = self.tick();
+        let tx = self.conn.transaction()?;
+        let updated = write_occurrence_changes(&tx, existing, &wanted, &rev)?;
+        put_state(&tx, STATE_LAST_HLC, &rev.to_sortable_string())?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Returns the occurrence state even if it is tombstoned.
+    pub fn get_occurrence(&self, id: Uuid) -> StoreResult<Option<OccurrenceState>> {
+        query_occurrence(&self.conn, id)
+    }
+
+    /// `(item id, occurrence date)` of every live occurrence marked done.
+    pub fn completed_occurrences(&self) -> StoreResult<HashSet<(Uuid, NaiveDate)>> {
+        let sql = format!(
+            "SELECT {} FROM occurrences WHERE deleted = 0 AND completed = 1",
+            occurrence_columns()
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let done = stmt
+            .query_map([], occurrence_from_row)?
+            .map(|row| row.map(|o| (o.item_id, o.date)))
+            .collect::<Result<_, _>>()?;
+        Ok(done)
+    }
+
+    /// Every occurrence state of an item, tombstoned ones included.
+    fn item_occurrences(&self, item_id: Uuid) -> StoreResult<Vec<OccurrenceState>> {
+        let sql = format!(
+            "SELECT {} FROM occurrences WHERE item_id = ?1 ORDER BY occurrence_date",
+            occurrence_columns()
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map([item_id.to_string()], occurrence_from_row)?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
     }
 
     // ----- categories -----
@@ -637,7 +743,8 @@ impl Store {
         put_state(&self.conn, STATE_LAST_SYNCED_AT, at)
     }
 
-    /// Deletes every record, pending change, conflict, base revision, all
+    /// Deletes every record (items, categories, occurrence states), pending
+    /// change, conflict, base revision, all
     /// sync state (cursor, owner, clock), the notification log and the
     /// GitHub cache, then compacts the file so deleted
     /// pages do not linger on disk. The device gets a new HLC node id.
@@ -651,6 +758,7 @@ impl Store {
         tx.execute_batch(
             "DELETE FROM items;
              DELETE FROM categories;
+             DELETE FROM occurrences;
              DELETE FROM outbox;
              DELETE FROM base_revs;
              DELETE FROM conflicts;
@@ -894,6 +1002,80 @@ fn query_item(conn: &Connection, id: Uuid) -> StoreResult<Option<Item>> {
         .optional()?)
 }
 
+/// Writes the fields of `item` that differ from `existing` with revision
+/// `rev` and queues them; returns the updated record.
+fn write_item_changes(
+    conn: &Connection,
+    existing: Item,
+    item: &Item,
+    rev: &Hlc,
+) -> StoreResult<Item> {
+    let changed: Vec<ItemField> = ItemField::ALL
+        .into_iter()
+        .filter(|&f| existing.field_value(f) != item.field_value(f))
+        .collect();
+    let mut updated = existing;
+    for &field in &changed {
+        updated.set_field_value(item.field_value(field));
+        updated.revs.set(field, rev.clone());
+    }
+    write_item(conn, &updated)?;
+    for field in changed {
+        let value = serde_json::to_string(&updated.field_value(field))?;
+        enqueue_outbox(
+            conn,
+            RecordType::Item,
+            updated.id,
+            field.as_str(),
+            rev,
+            &value,
+        )?;
+    }
+    Ok(updated)
+}
+
+/// [`write_item_changes`] for an occurrence state.
+fn write_occurrence_changes(
+    conn: &Connection,
+    existing: OccurrenceState,
+    wanted: &OccurrenceState,
+    rev: &Hlc,
+) -> StoreResult<OccurrenceState> {
+    let changed: Vec<OccurrenceField> = OccurrenceField::ALL
+        .into_iter()
+        .filter(|&f| existing.field_json(f) != wanted.field_json(f))
+        .collect();
+    let mut updated = existing;
+    updated.completed = wanted.completed;
+    updated.deleted = wanted.deleted;
+    for &field in &changed {
+        updated.revs.set(field, rev.clone());
+    }
+    write_occurrence(conn, &updated)?;
+    for field in changed {
+        let value = updated.field_json(field).to_string();
+        enqueue_outbox(
+            conn,
+            RecordType::Occurrence,
+            updated.id,
+            field.as_str(),
+            rev,
+            &value,
+        )?;
+    }
+    Ok(updated)
+}
+
+fn query_occurrence(conn: &Connection, id: Uuid) -> StoreResult<Option<OccurrenceState>> {
+    let sql = format!(
+        "SELECT {} FROM occurrences WHERE id = ?1",
+        occurrence_columns()
+    );
+    Ok(conn
+        .query_row(&sql, [id.to_string()], occurrence_from_row)
+        .optional()?)
+}
+
 fn query_category(conn: &Connection, id: Uuid) -> StoreResult<Option<Category>> {
     let sql = format!(
         "SELECT {} FROM categories WHERE id = ?1",
@@ -925,6 +1107,45 @@ fn item_columns() -> String {
 
 fn category_columns() -> String {
     columns(CategoryField::ALL.into_iter().map(CategoryField::as_str))
+}
+
+fn occurrence_columns() -> String {
+    columns(
+        OccurrenceField::ALL
+            .into_iter()
+            .map(OccurrenceField::as_str),
+    )
+}
+
+const DATE_FORMAT: &str = "%Y-%m-%d";
+
+fn write_occurrence(conn: &Connection, occurrence: &OccurrenceState) -> StoreResult<()> {
+    let mut values = vec![Value::Text(occurrence.id.to_string())];
+    for field in OccurrenceField::ALL {
+        values.push(match field {
+            OccurrenceField::ItemId => Value::Text(occurrence.item_id.to_string()),
+            OccurrenceField::OccurrenceDate => {
+                Value::Text(occurrence.date.format(DATE_FORMAT).to_string())
+            }
+            OccurrenceField::Completed => Value::Integer(i64::from(occurrence.completed)),
+            OccurrenceField::Deleted => Value::Integer(i64::from(occurrence.deleted)),
+        });
+        values.push(rev_value(occurrence.revs.get(field)));
+    }
+    upsert(conn, "occurrences", &occurrence_columns(), values)
+}
+
+fn occurrence_from_row(row: &Row<'_>) -> rusqlite::Result<OccurrenceState> {
+    Ok(OccurrenceState {
+        id: parse_text(row, "id", |s| Uuid::parse_str(s).ok())?,
+        item_id: parse_text(row, "item_id", |s| Uuid::parse_str(s).ok())?,
+        date: parse_text(row, "occurrence_date", |s| {
+            NaiveDate::parse_from_str(s, DATE_FORMAT).ok()
+        })?,
+        completed: row.get("completed")?,
+        deleted: row.get("deleted")?,
+        revs: read_revs(row, OccurrenceField::ALL, OccurrenceField::as_str)?,
+    })
 }
 
 fn upsert(conn: &Connection, table: &str, cols: &str, values: Vec<Value>) -> StoreResult<()> {
@@ -1092,7 +1313,8 @@ mod tests {
     use crate::core::domain::{ItemFieldValue, ItemKind, TimeMode};
     use crate::core::merge::FieldConflict;
     use crate::core::recurrence::Recurrence;
-    use chrono::{TimeZone, Utc};
+    use chrono::{NaiveDate, TimeZone, Utc};
+    use std::collections::HashSet;
 
     fn new_item(title: &str, day: u32) -> Item {
         Item::new(
@@ -1598,6 +1820,158 @@ mod tests {
         store.wipe_all().unwrap();
         assert_eq!(store.notify_last_run().unwrap(), None);
         assert!(store.fired_since(at(0, 0)).unwrap().is_empty());
+    }
+
+    // ----- occurrence states -----
+
+    fn daily_item(title: &str) -> Item {
+        let mut item = new_item(title, 4);
+        item.recurrence = Some(Recurrence::daily());
+        item
+    }
+
+    fn march(day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 3, day).unwrap()
+    }
+
+    fn occurrence_entries(store: &Store) -> Vec<OutboxEntry> {
+        store
+            .outbox_batch(1000)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.record_type == RecordType::Occurrence)
+            .collect()
+    }
+
+    #[test]
+    fn completing_one_occurrence_leaves_the_others() {
+        let mut store = Store::open_in_memory().unwrap();
+        let item = store.create_item(&daily_item("Pills")).unwrap();
+
+        let state = store
+            .set_occurrence_completed(item.id, march(5), true)
+            .unwrap();
+
+        assert_eq!(state.id, OccurrenceState::id_for(item.id, march(5)));
+        assert!(state.completed);
+        assert_eq!(
+            store.completed_occurrences().unwrap(),
+            HashSet::from([(item.id, march(5))])
+        );
+        assert_eq!(store.get_occurrence(state.id).unwrap(), Some(state));
+        let other = OccurrenceState::id_for(item.id, march(6));
+        assert_eq!(store.get_occurrence(other).unwrap(), None);
+        assert!(!store.get_item(item.id).unwrap().unwrap().completed);
+    }
+
+    #[test]
+    fn completing_queues_the_record_and_undoing_is_a_field_edit() {
+        let mut store = Store::open_in_memory().unwrap();
+        let item = store.create_item(&daily_item("Pills")).unwrap();
+
+        let done = store
+            .set_occurrence_completed(item.id, march(5), true)
+            .unwrap();
+        let entries = occurrence_entries(&store);
+        assert_eq!(entries.len(), OccurrenceField::ALL.len());
+        assert!(entries.iter().all(|e| e.record_id == done.id));
+
+        let undone = store
+            .set_occurrence_completed(item.id, march(5), false)
+            .unwrap();
+        assert!(!undone.completed);
+        assert_eq!(undone.id, done.id);
+        assert!(
+            undone.revs.get(OccurrenceField::Completed) > done.revs.get(OccurrenceField::Completed)
+        );
+        assert_eq!(
+            undone.revs.get(OccurrenceField::ItemId),
+            done.revs.get(OccurrenceField::ItemId)
+        );
+        let entries = occurrence_entries(&store);
+        assert_eq!(entries.len(), OccurrenceField::ALL.len() + 1);
+        assert_eq!(entries.last().unwrap().field, "completed");
+        assert_eq!(entries.last().unwrap().value, "false");
+        assert!(store.completed_occurrences().unwrap().is_empty());
+
+        // The same state again is a no-op.
+        store
+            .set_occurrence_completed(item.id, march(5), false)
+            .unwrap();
+        assert_eq!(
+            occurrence_entries(&store).len(),
+            OccurrenceField::ALL.len() + 1
+        );
+    }
+
+    #[test]
+    fn occurrences_of_unknown_or_deleted_items_are_refused() {
+        let mut store = Store::open_in_memory().unwrap();
+        assert!(matches!(
+            store.set_occurrence_completed(Uuid::new_v4(), march(5), true),
+            Err(StoreError::NotFound(_))
+        ));
+        let item = store.create_item(&daily_item("Gone")).unwrap();
+        store.soft_delete_item(item.id).unwrap();
+        assert!(matches!(
+            store.set_occurrence_completed(item.id, march(5), true),
+            Err(StoreError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn deleting_an_item_tombstones_its_occurrences() {
+        let mut store = Store::open_in_memory().unwrap();
+        let item = store.create_item(&daily_item("Pills")).unwrap();
+        let other = store.create_item(&daily_item("Gym")).unwrap();
+        let done = store
+            .set_occurrence_completed(item.id, march(5), true)
+            .unwrap();
+        let undone = store
+            .set_occurrence_completed(item.id, march(6), false)
+            .unwrap();
+        let kept = store
+            .set_occurrence_completed(other.id, march(5), true)
+            .unwrap();
+
+        store.soft_delete_item(item.id).unwrap();
+
+        for id in [done.id, undone.id] {
+            assert!(store.get_occurrence(id).unwrap().unwrap().deleted);
+        }
+        assert!(!store.get_occurrence(kept.id).unwrap().unwrap().deleted);
+        assert_eq!(
+            store.completed_occurrences().unwrap(),
+            HashSet::from([(other.id, march(5))])
+        );
+        let tombstones: Vec<Uuid> = occurrence_entries(&store)
+            .into_iter()
+            .filter(|e| e.field == "deleted" && e.value == "true")
+            .map(|e| e.record_id)
+            .collect();
+        assert_eq!(tombstones.len(), 2);
+        assert!(tombstones.contains(&done.id) && tombstones.contains(&undone.id));
+    }
+
+    #[test]
+    fn occurrence_states_persist_and_are_wiped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let (item, state) = {
+            let mut store = Store::open(&path, None).unwrap();
+            let item = store.create_item(&daily_item("Pills")).unwrap();
+            let state = store
+                .set_occurrence_completed(item.id, march(5), true)
+                .unwrap();
+            (item, state)
+        };
+        let mut store = Store::open(&path, None).unwrap();
+        assert_eq!(store.get_occurrence(state.id).unwrap(), Some(state.clone()));
+
+        store.wipe_all().unwrap();
+        assert_eq!(store.get_occurrence(state.id).unwrap(), None);
+        assert!(store.completed_occurrences().unwrap().is_empty());
+        assert!(store.get_item(item.id).unwrap().is_none());
     }
 
     // ----- GitHub cache -----
