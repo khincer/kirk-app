@@ -329,6 +329,40 @@ describe("overview and agenda", () => {
     expect(await screen.findByText("2 of 2 done")).toBeInTheDocument();
   });
 
+  it("shows each tile with its own heading", async () => {
+    await renderApp((s) => s.items.push(seedItem("Pick up the prescription", { localTime: "16:30" })));
+    for (const name of ["Next up", "Today", "Check-in", "This week", "Sync review"]) {
+      expect(await screen.findByRole("heading", { name })).toBeInTheDocument();
+    }
+    expect(screen.getByRole("button", { name: "New reminder" })).toBeInTheDocument();
+  });
+
+  it("lists earlier overdue items once, in Overdue only", async () => {
+    await renderApp((s) =>
+      s.items.push(seedItem("Reply to the landlord", { localDate: "2026-11-16", localTime: "18:00" })),
+    );
+    const overdue = await screen.findByRole("list", { name: "Overdue" });
+    expect(within(overdue).getByText("Reply to the landlord")).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("region", { name: "Check-in" })).queryByText("Reply to the landlord"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("counts a daily reminder on every day of the week tile", async () => {
+    await renderApp((s) =>
+      s.items.push(seedItem("Take vitamin D", { localTime: "20:00", recurrence: { frequency: "daily" } })),
+    );
+    const week = await screen.findByRole("list", { name: "This week" });
+    expect(within(week).getAllByText("1")).toHaveLength(7);
+  });
+
+  it("shows honest empty tiles with no data", async () => {
+    await renderApp();
+    expect(await screen.findByText("Your week is clear")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Overdue" })).not.toBeInTheDocument();
+    expect(screen.getByText("Every device agrees")).toBeInTheDocument();
+  });
+
   it("shows the selected day's items, including repeats, in the agenda", async () => {
     const { user } = await renderApp((s) =>
       s.items.push(
