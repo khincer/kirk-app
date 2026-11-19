@@ -1,7 +1,15 @@
-// Inline SVG sprite from the approved daymark mockup, plus close and chevrons.
+// Inline SVG sprite: square-cap ink strokes (Brush design), plus the red sun brand mark.
+
+/** The brand mark: the red sun, one flat circle. Decorative; the brand name is the text beside it. */
+export function BrandMark() {
+  return (
+    <svg className="brand-mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <circle cx="12" cy="12" r="12" />
+    </svg>
+  );
+}
 
 export type IconName =
-  | "spark"
   | "home"
   | "calendar"
   | "check"
@@ -18,16 +26,11 @@ export type IconName =
 export function IconSprite() {
   return (
     <svg aria-hidden="true" className="sprite">
-      <symbol id="i-spark" viewBox="0 0 24 24">
-        <path d="m12 3 1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7L12 3Z" />
-        <path d="m19 16 .8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16Z" />
-      </symbol>
       <symbol id="i-home" viewBox="0 0 24 24">
-        <path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-6v-7h-4v7H4a1 1 0 0 1-1-1V10Z" />
+        <path d="M3 10 12 3l9 7v11h-6v-7H9v7H3z" />
       </symbol>
       <symbol id="i-calendar" viewBox="0 0 24 24">
-        <rect x="3" y="5" width="18" height="16" rx="2" />
-        <path d="M16 3v4M8 3v4M3 10h18" />
+        <path d="M3 5h18v16H3zM16 3v4M8 3v4M3 10h18" />
       </symbol>
       <symbol id="i-check" viewBox="0 0 24 24">
         <path d="m5 12 4 4L19 6" />
@@ -40,8 +43,7 @@ export function IconSprite() {
         <path d="M5.6 9A7 7 0 0 1 18 6l2 2M4 16l2 2a7 7 0 0 0 12.4-3" />
       </symbol>
       <symbol id="i-settings" viewBox="0 0 24 24">
-        <circle cx="12" cy="12" r="3" />
-        <path d="m19.4 15 .1.1a1.7 1.7 0 1 1-2.4 2.4l-.1-.1a1.7 1.7 0 0 0-2.9 1.2v.2a1.7 1.7 0 1 1-3.4 0v-.2a1.7 1.7 0 0 0-2.9-1.2l-.1.1a1.7 1.7 0 1 1-2.4-2.4l.1-.1a1.7 1.7 0 0 0-1.2-2.9H4a1.7 1.7 0 1 1 0-3.4h.2a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a1.7 1.7 0 1 1 2.4-2.4l.1.1a1.7 1.7 0 0 0 2.9-1.2V2a1.7 1.7 0 1 1 3.4 0v.2a1.7 1.7 0 0 0 2.9 1.2l.1-.1a1.7 1.7 0 1 1 2.4 2.4l-.1.1a1.7 1.7 0 0 0 1.2 2.9h.2a1.7 1.7 0 1 1 0 3.4h-.2a1.7 1.7 0 0 0-1.2 2.9Z" />
+        <path d="M4 7h10M18 7h2M4 17h4M12 17h8M14 4v6h4V4zM8 14v6h4v-6z" />
       </symbol>
       <symbol id="i-plus" viewBox="0 0 24 24">
         <path d="M12 5v14M5 12h14" />

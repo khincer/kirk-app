@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { useEnv } from "./env";
 import { PAGE_LABELS, type Route } from "./routes";
 import { SyncIndicator } from "../features/account/SyncIndicator";
-import { Icon, type IconName } from "../shared/ui/Icon";
+import { BrandMark, Icon, type IconName } from "../shared/ui/Icon";
 
 interface NavLink {
   page: Route["page"];
@@ -80,9 +80,7 @@ export function AppShell({ route, conflictCount, dueCount, sampleData, children 
     <div className="shell">
       <aside className="sidebar">
         <a className="brand" href="#/">
-          <span className="logo">
-            <Icon name="spark" />
-          </span>
+          <BrandMark />
           daymark
         </a>
         <nav aria-label="Main" className="sidebar-nav">

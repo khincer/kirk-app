@@ -1,7 +1,7 @@
 import { useId, useState, type FormEvent } from "react";
 import { useEnv } from "../../app/env";
 import { ApiError, type Session } from "../../shared/api/types";
-import { Icon } from "../../shared/ui/Icon";
+import { BrandMark } from "../../shared/ui/Icon";
 
 type Mode = "sign-in" | "sign-up";
 
@@ -95,9 +95,7 @@ export function SignInScreen({ session, onSignedIn, sampleData }: Props) {
         onSubmit={submit}
       >
         <p className="brand signin-brand">
-          <span className="logo">
-            <Icon name="spark" />
-          </span>
+          <BrandMark />
           daymark
         </p>
         <h1 id={headingId}>{signingUp ? "Create your account" : "Your life, in view."}</h1>

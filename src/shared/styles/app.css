@@ -69,9 +69,17 @@ p {
   flex: none;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.8;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+  stroke-width: 1.6;
+  stroke-linecap: square;
+  stroke-linejoin: miter;
+}
+
+/* The red sun: the identity motif, flat, no glow. */
+.brand-mark {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  fill: var(--sun);
 }
 
 .visually-hidden {
@@ -109,18 +117,6 @@ p {
   letter-spacing: -0.6px;
   color: var(--text);
   text-decoration: none;
-}
-
-/* The gradient tile is the brand mark from the mockup: the only gradient besides the primary button. */
-.logo {
-  width: 34px;
-  height: 34px;
-  border-radius: 12px;
-  display: grid;
-  place-items: center;
-  color: #fff;
-  background: linear-gradient(145deg, #94a7ff, #506be7);
-  box-shadow: 0 6px 14px #7187ef44;
 }
 
 .sidebar-nav {
