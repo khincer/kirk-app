@@ -1,0 +1,8 @@
+{
+  "default": "daymark-icon.svg",
+  "bg_color": "#111113",
+  "android_bg": "daymark-icon-background.svg",
+  "android_fg": "daymark-icon-foreground.svg",
+  "android_fg_scale": 100,
+  "android_monochrome": "daymark-icon-monochrome.svg"
+}

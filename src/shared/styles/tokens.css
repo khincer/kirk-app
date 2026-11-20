@@ -1,120 +1,112 @@
 /*
- * daymark design tokens, taken from the approved mockup (docs/design/daymark-mockup.html).
- * Greys and accent text are darkened from the mockup so every text pair meets WCAG AA:
- * muted #5f6a80 is 5.0:1 on the lightest card tint, accent text #4159d3 is 5.2:1 on its soft fill.
+ * daymark "Brush" design tokens (docs/superpowers/specs/2026-11-19-brush-redesign-design.md).
+ * Two core colours, ink and paper, plus one accent, the red sun. Light and dark follow the
+ * system setting. tokens.contrast.test.ts checks every text pair against WCAG AA.
  */
 :root {
   color-scheme: light dark;
 
-  --font: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --radius: 18px;
-  --radius-sm: 11px;
+  --serif: "Shippori Mincho", "Yu Mincho", "Hiragino Mincho ProN", serif;
+  --sans: "Zen Kaku Gothic New", "Yu Gothic UI", "Hiragino Sans", system-ui, sans-serif;
+  --radius: 4px;
+  --radius-dialog: 6px;
 
-  --bg: #f7f8fc;
-  --bg-glow: #eef1ff;
-  --surface: #ffffff;
-  --surface-2: #f4f6fd;
-  --hover: #eef1f8;
-  --line: #e6eaf2;
-  --text: #29344b;
-  --text-2: #4f5b73;
-  --muted: #5f6a80;
-  --control: #7c869a;
+  /* Light: paper. */
+  --page: #f4f1ea;
+  --tile: #ffffff;
+  --tile-2: #ece8df;
+  --line: #e2ddd3;
+  --text: #141414;
+  --text-2: #4a4640;
+  --muted: #5f5a52;
 
-  --accent: #5d77ed;
-  --accent-text: #4159d3;
-  --accent-soft: #edf1ff;
-  --primary-from: #4d67e0;
-  --primary-to: #3f57cf;
-  --on-primary: #ffffff;
-  --focus: #3f57cf;
+  --sun: #d93425;
+  --sun-text: #b8261a;
+  --primary: #141414;
+  --on-primary: #f4f1ea;
+  --focus: #b8261a;
 
-  --danger: #b3261e;
-  --danger-soft: #fdecea;
-  --mark: #ffe9a8;
-  --mark-text: #29344b;
+  --danger: #a3261c;
+  --danger-soft: #f7e4e1;
+  --mark: #f6dfa6;
+  --mark-text: #141414;
 
-  --shadow: 0 10px 28px #293b690e;
-  --shadow-modal: 0 25px 70px #1b274455;
-  --scrim: #24304c66;
-  --toast-bg: #293550;
-  --toast-text: #ffffff;
+  --shadow-dialog: 0 24px 60px #14141433;
+  --scrim: #14141466;
+  --toast-bg: #141414;
+  --toast-text: #f4f1ea;
 
-  /* Category tones: text, fill, rail dot. */
-  --blue-fg: #3a52c2;
-  --blue-bg: #e9eeff;
-  --blue-dot: #6f86f1;
-  --orange-fg: #9a4a1f;
-  --orange-bg: #fff0e6;
-  --orange-dot: #e8996e;
-  --green-fg: #23704f;
-  --green-bg: #e3f5ec;
-  --green-dot: #50ad85;
-  --purple-fg: #6e45ad;
-  --purple-bg: #f1e9fd;
-  --purple-dot: #a881da;
-  --teal-fg: #1d6a72;
-  --teal-bg: #e0f4f5;
-  --teal-dot: #4aaab3;
-  --rose-fg: #a8345a;
-  --rose-bg: #fde9ef;
-  --rose-dot: #e07399;
-  --gray-fg: #4f5b73;
-  --gray-bg: #eef1f6;
-  --gray-dot: #9aa3b5;
+  /* Category tones, ink-wash: text, fill, rail dot. */
+  --blue-fg: #2f3d5c;
+  --blue-bg: #e8ebf1;
+  --blue-dot: #6b7c9e;
+  --orange-fg: #6b3f1f;
+  --orange-bg: #f3e9e0;
+  --orange-dot: #b5835e;
+  --green-fg: #2c4d3a;
+  --green-bg: #e5eee8;
+  --green-dot: #6f957e;
+  --purple-fg: #4a3a5e;
+  --purple-bg: #ece7f1;
+  --purple-dot: #8d7aa6;
+  --teal-fg: #24484b;
+  --teal-bg: #e3eeee;
+  --teal-dot: #6a9799;
+  --rose-fg: #6a2e40;
+  --rose-bg: #f3e6ea;
+  --rose-dot: #b07a8a;
+  --gray-fg: #46423c;
+  --gray-bg: #ebe8e2;
+  --gray-dot: #8f8a83;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #11172a;
-    --bg-glow: #1b2448;
-    --surface: #1a2136;
-    --surface-2: #222a42;
-    --hover: #232c47;
-    --line: #2f3852;
-    --text: #e7ebf5;
-    --text-2: #c3cadb;
-    --muted: #a1abc0;
-    --control: #8590a8;
+    /* Dark: ink. */
+    --page: #0b0b0c;
+    --tile: #18181a;
+    --tile-2: #1e1e21;
+    --line: #2c2c30;
+    --text: #ece8e1;
+    --text-2: #c9c4bb;
+    --muted: #a19c94;
 
-    --accent: #8ea1ff;
-    --accent-text: #a9b8ff;
-    --accent-soft: #2a3360;
-    --primary-from: #4d67e0;
-    --primary-to: #4660d8;
-    --focus: #a9b8ff;
+    --sun: #e3392b;
+    --sun-text: #ff6f60;
+    --primary: #ece8e1;
+    --on-primary: #111113;
+    --focus: #ff6f60;
 
-    --danger: #ff9b93;
-    --danger-soft: #3d2326;
-    --mark: #e9c46a;
-    --mark-text: #11172a;
+    --danger: #ff8a80;
+    --danger-soft: #2e1c1c;
+    --mark: #5a4a1e;
+    --mark-text: #ece8e1;
 
-    --shadow: 0 10px 28px #0000004d;
-    --shadow-modal: 0 25px 70px #000000a0;
-    --scrim: #050812b3;
-    --toast-bg: #e7ebf5;
-    --toast-text: #11172a;
+    --shadow-dialog: 0 24px 60px #000000a0;
+    --scrim: #050506b3;
+    --toast-bg: #ece8e1;
+    --toast-text: #111113;
 
-    --blue-fg: #b8c5ff;
-    --blue-bg: #263159;
-    --blue-dot: #8ea1ff;
-    --orange-fg: #ffc6a3;
-    --orange-bg: #3d2a20;
-    --orange-dot: #f0a77d;
-    --green-fg: #9fe0c0;
-    --green-bg: #1d3a2f;
-    --green-dot: #5cc597;
-    --purple-fg: #d6c0ff;
-    --purple-bg: #33284d;
-    --purple-dot: #b693e6;
-    --teal-fg: #9ddfe4;
-    --teal-bg: #1c3a3e;
-    --teal-dot: #5ec2ca;
-    --rose-fg: #ffb8cc;
-    --rose-bg: #42232f;
-    --rose-dot: #ec8aac;
-    --gray-fg: #c3cadb;
-    --gray-bg: #2a3248;
-    --gray-dot: #8590a8;
+    --blue-fg: #b9c4dd;
+    --blue-bg: #1d2230;
+    --blue-dot: #8193b8;
+    --orange-fg: #e2c0a6;
+    --orange-bg: #2a211b;
+    --orange-dot: #b98a68;
+    --green-fg: #b3d2bf;
+    --green-bg: #1b2620;
+    --green-dot: #7fa68f;
+    --purple-fg: #cdbfdd;
+    --purple-bg: #241f2b;
+    --purple-dot: #9d8bb3;
+    --teal-fg: #b0d0d2;
+    --teal-bg: #1a2527;
+    --teal-dot: #7aa5a8;
+    --rose-fg: #e0b9c4;
+    --rose-bg: #2a1e22;
+    --rose-dot: #b48795;
+    --gray-fg: #c9c4bb;
+    --gray-bg: #222224;
+    --gray-dot: #8f8a83;
   }
 }

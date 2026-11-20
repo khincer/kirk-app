@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>daymark bento directions</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@500;700;800&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --page: #0b0b0c;
+    --ink: #111113;
+    --tile: #18181a;
+    --tile-2: #1e1e21;
+    --line: #2c2c30;
+    --paper: #ece8e1;
+    --paper-2: #c9c4bb;
+    --muted: #a19c94;
+    --sun: #e3392b;
+    --sun-text: #ff6f60;
+    --serif: "Shippori Mincho", "Yu Mincho", serif;
+    --sans: "Zen Kaku Gothic New", "Yu Gothic", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--paper); font-family: var(--sans); }
+  .intro { max-width: 1180px; margin: 0 auto; padding: 32px 24px 8px; }
+  .intro h1 { font-family: var(--serif); font-weight: 700; font-size: 26px; margin: 0 0 6px; }
+  .intro p { color: var(--muted); margin: 0; max-width: 70ch; line-height: 1.6; }
+  .option { max-width: 1180px; margin: 28px auto; padding: 0 24px; }
+  .option-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 12px; flex-wrap: wrap; }
+  .option-head h2 { font-family: var(--serif); font-size: 20px; margin: 0; }
+  .option-head p { color: var(--muted); margin: 4px 0 0; font-size: 14px; max-width: 72ch; line-height: 1.55; }
+  .pick { font: 500 14px var(--sans); color: var(--paper); background: transparent; border: 1px solid var(--line); border-radius: 4px; padding: 10px 16px; cursor: pointer; min-height: 44px; }
+  .pick:hover { border-color: var(--paper-2); }
+  .pick:focus-visible { outline: 2px solid var(--sun-text); outline-offset: 2px; }
+  .option.selected .pick { background: var(--paper); color: var(--ink); border-color: var(--paper); }
+  .frame { background: var(--ink); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .sample { font-size: 12px; color: var(--muted); padding: 8px 16px; border-top: 1px solid var(--line); }
+
+  /* Shared bento */
+  .bento { display: grid; grid-template-columns: repeat(6, 1fr); grid-auto-rows: 118px; gap: 12px; padding: 16px; }
+  .t { background: var(--tile); border-radius: 4px; padding: 18px 20px; position: relative; overflow: hidden; }
+  .t h3 { font: 700 13px var(--sans); letter-spacing: .02em; margin: 0 0 10px; color: var(--paper-2); }
+  .kanji { font-family: var(--serif); writing-mode: vertical-rl; font-weight: 700; position: absolute; top: 16px; right: 14px; font-size: 15px; letter-spacing: .25em; }
+  .hero { grid-column: span 3; grid-row: span 2; }
+  .next { grid-column: span 3; grid-row: span 2; }
+  .today { grid-column: span 3; grid-row: span 3; }
+  .over { grid-column: span 3; grid-row: span 1; }
+  .week { grid-column: span 3; grid-row: span 1; }
+  .sync { grid-column: span 3; grid-row: span 1; }
+  .date-num { font-family: var(--serif); font-weight: 800; font-size: 96px; line-height: .9; margin: 0; }
+  .weekday { font-family: var(--serif); font-size: 18px; margin: 0 0 10px; color: var(--paper-2); }
+  .hero-line { font-family: var(--serif); font-size: 19px; line-height: 1.45; margin: 14px 0 0; max-width: 26ch; }
+  .rows { list-style: none; margin: 0; padding: 0; }
+  .rows li { display: grid; grid-template-columns: 58px 1fr; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 15px; }
+  .rows li:first-child { border-top: 0; }
+  .rows time { font-family: var(--serif); color: var(--muted); font-variant-numeric: tabular-nums; }
+  .rows small { display: block; color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+  .done span { text-decoration: line-through; color: var(--muted); }
+  .over-text { color: var(--sun-text); }
+  .days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin-top: 4px; }
+  .days div { text-align: center; font-size: 12px; color: var(--muted); }
+  .days b { display: block; font-family: var(--serif); font-size: 20px; color: var(--paper); font-weight: 700; margin-top: 2px; }
+  .days .is-today b { color: var(--sun-text); }
+  .muted { color: var(--muted); }
+  .link { color: var(--paper); text-underline-offset: 3px; font-size: 14px; }
+
+  /* A: Sumi, quiet */
+  .a .bar { display: flex; align-items: center; gap: 28px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+  .a .word { font-family: var(--serif); font-weight: 800; font-size: 20px; display: flex; align-items: center; gap: 10px; }
+  .a .seal { width: 14px; height: 14px; border-radius: 50%; background: var(--sun); }
+  .a nav { display: flex; gap: 22px; font-size: 14px; color: var(--muted); }
+  .a nav .on { color: var(--paper); border-bottom: 1px solid var(--paper); padding-bottom: 3px; }
+  .a .new { margin-left: auto; font: 500 14px var(--sans); color: var(--ink); background: var(--paper); border-radius: 4px; padding: 9px 14px; }
+  .a .t { border: 1px solid var(--line); background: var(--tile); }
+  .a .kanji { color: var(--muted); }
+  .a .next .sun { position: absolute; right: 48px; top: 50%; width: 132px; height: 132px; margin-top: -66px; border-radius: 50%; background: var(--sun); }
+  .a .next-title { font-family: var(--serif); font-size: 26px; margin: 26px 0 6px; max-width: 13ch; line-height: 1.25; }
+  .a .next-time { font-family: var(--serif); font-size: 40px; margin: 0; }
+
+  /* B: Brush, editorial (closer to the reference) */
+  .b .shell { display: grid; grid-template-columns: 72px 1fr; }
+  .b .rail { border-right: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; gap: 22px; padding: 18px 0; }
+  .b .rail .mark { width: 30px; height: 30px; border-radius: 50%; background: var(--sun); }
+  .b .rail a { position: relative; display: grid; place-items: center; width: 44px; height: 44px; color: var(--muted); border-radius: 4px; }
+  .b .rail a svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: square; stroke-linejoin: miter; }
+  .b .rail a:hover { color: var(--paper); background: var(--tile); }
+  .b .rail a:focus-visible { outline: 2px solid var(--sun-text); outline-offset: 2px; }
+  .b .rail a.on { color: var(--paper); background: var(--tile-2); }
+  .b .rail a.on::before { content: ""; position: absolute; left: -14px; top: 10px; bottom: 10px; width: 2px; background: var(--paper); }
+  .b .rail .count { position: absolute; top: 3px; right: 2px; font: 700 10px var(--sans); color: var(--paper); background: var(--line); border-radius: 3px; padding: 1px 4px; }
+  .b .rail .settings { margin-top: auto; }
+  .b .rail a::after { content: attr(data-tip); position: absolute; left: 54px; top: 50%; transform: translateY(-50%); white-space: nowrap; background: var(--paper); color: var(--ink); font: 500 12px var(--sans); padding: 5px 8px; border-radius: 3px; opacity: 0; pointer-events: none; z-index: 5; }
+  .b .rail a:hover::after, .b .rail a:focus-visible::after { opacity: 1; }
+  .b .t { background: var(--tile); }
+  .b .kanji { color: var(--sun-text); font-size: 22px; }
+  .b .hero { background: var(--tile); }
+  .b .hero::before { content: ""; position: absolute; inset: -20px -10px auto auto; width: 70%; height: 140%; background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='400' height='400'><filter id='f'><feTurbulence type='fractalNoise' baseFrequency='0.006 0.35' numOctaves='4' seed='7'/><feColorMatrix values='0 0 0 0 0.55  0 0 0 0 0.55  0 0 0 0 0.56  0 0 0 -2.6 1.4'/></filter><rect width='100%' height='100%' filter='url(%23f)'/></svg>"); opacity: .22; transform: rotate(-4deg); }
+  .b .hero .sun { position: absolute; right: 22%; top: 26px; width: 120px; height: 120px; border-radius: 50%; background: var(--sun); }
+  .b .hero > :not(.kanji):not(.sun) { position: relative; }
+  .b .hero .kanji { z-index: 1; }
+  .b .next-title { font-family: var(--serif); font-size: 24px; margin: 18px 0 6px; max-width: 16ch; line-height: 1.3; }
+  .b .next-time { font-family: var(--serif); font-size: 64px; line-height: 1; margin: 0; }
+  .b .next .note { font-family: var(--serif); font-size: 13px; color: var(--muted); max-width: 30ch; line-height: 1.6; position: absolute; bottom: 18px; right: 20px; text-align: right; }
+
+  @media (max-width: 860px) {
+    .bento { grid-template-columns: 1fr; grid-auto-rows: auto; }
+    .bento > .t { grid-column: auto; grid-row: auto; min-height: 120px; }
+    .a .bar { flex-wrap: wrap; gap: 12px; }
+    .a nav { order: 3; width: 100%; overflow-x: auto; }
+    .b .shell { grid-template-columns: 1fr; }
+    .b .rail { flex-direction: row; justify-content: space-around; border-right: 0; border-bottom: 1px solid var(--line); }
+    .b .rail a::after, .b .rail a.on::before { display: none; }
+    .b .rail .settings { margin-top: 0; }
+    .a .next .sun { width: 90px; height: 90px; margin-top: -45px; right: 24px; }
+  }
+</style>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="n-home" viewBox="0 0 24 24"><path d="M3 10 12 3l9 7v11h-6v-7H9v7H3z"/></symbol>
+    <symbol id="n-calendar" viewBox="0 0 24 24"><path d="M3 5h18v16H3zM16 3v4M8 3v4M3 10h18"/></symbol>
+    <symbol id="n-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="n-github" viewBox="0 0 24 24"><path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 6v-3.9a3.4 3.4 0 0 0-.9-2.6c3-.3 6.1-1.5 6.1-6.8a5.3 5.3 0 0 0-1.4-3.7 4.9 4.9 0 0 0-.1-3.7s-1.2-.4-3.8 1.4a13.3 13.3 0 0 0-6.9 0C5.4.9 4.2 1.3 4.2 1.3a4.9 4.9 0 0 0-.1 3.7 5.3 5.3 0 0 0-1.4 3.7c0 5.3 3.1 6.5 6.1 6.8A3.4 3.4 0 0 0 8 18.1V22"/></symbol>
+    <symbol id="n-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5M5.6 9A7 7 0 0 1 18 6l2 2M4 16l2 2a7 7 0 0 0 12.4-3"/></symbol>
+    <symbol id="n-settings" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><path d="M14 4v6h4V4zM8 14v6h4v-6z"/></symbol>
+  </svg>
+  <div class="intro">
+    <h1>Two directions for the daymark dashboard</h1>
+    <p>Both are dark, both use one red sun as the only accent, and both size each tile to what it holds. The difference is how loud the Japanese layer is. Click "Choose this one" under the one you prefer, then tell me what to keep or change.</p>
+  </div>
+
+  <section class="option a" data-choice="sumi">
+    <div class="option-head">
+      <div>
+        <h2>A. Sumi (quiet)</h2>
+        <p>Flat ink tiles with hairline borders. The red sun appears once, on the next thing due. Japanese words stay small and grey, like margin notes. Navigation is a plain row of words at the top.</p>
+      </div>
+      <button class="pick" type="button" onclick="pick(this)">Choose this one</button>
+    </div>
+    <div class="frame">
+      <div class="bar">
+        <span class="word"><span class="seal" aria-hidden="true"></span>daymark</span>
+        <nav aria-label="Mockup navigation A"><span class="on">Overview</span><span>Agenda</span><span>Reminders</span><span>GitHub</span><span>Sync</span><span>Settings</span></nav>
+        <span class="new">New reminder</span>
+      </div>
+      <div class="bento">
+        <div class="t hero">
+          <span class="kanji" lang="ja">十一月</span>
+          <p class="weekday">Thursday, November</p>
+          <p class="date-num">19</p>
+          <p class="hero-line">Good afternoon. Two overdue items to catch up on.</p>
+        </div>
+        <div class="t next">
+          <h3>Next up</h3>
+          <span class="sun" aria-hidden="true"></span>
+          <p class="next-title">Pick up the prescription</p>
+          <p class="next-time">16:30</p>
+          <p class="muted">Medical · today</p>
+        </div>
+        <div class="t today">
+          <span class="kanji" lang="ja">今日</span>
+          <h3>Today</h3>
+          <ul class="rows">
+            <li class="done"><time>08:30</time><span>Water the plants</span></li>
+            <li><time>09:00</time><div>Pay the electricity bill<small>Payments</small></div></li>
+            <li><time>16:30</time><div>Pick up the prescription<small>Medical</small></div></li>
+            <li><time>daily</time><div>Take vitamin D<small>Every day</small></div></li>
+          </ul>
+        </div>
+        <div class="t over">
+          <span class="kanji" lang="ja">期限</span>
+          <h3>Overdue</h3>
+          <p style="margin:0">Reply to the landlord about the lease <small class="over-text">· Wed 18, 18:00</small></p>
+        </div>
+        <div class="t week">
+          <h3>This week</h3>
+          <div class="days">
+            <div class="is-today">Thu<b>3</b></div><div>Fri<b>1</b></div><div>Sat<b>0</b></div><div>Sun<b>0</b></div><div>Mon<b>1</b></div><div>Tue<b>0</b></div><div>Wed<b>1</b></div>
+          </div>
+        </div>
+        <div class="t sync">
+          <span class="kanji" lang="ja">同期</span>
+          <h3>Sync review</h3>
+          <p style="margin:0">3 changes disagree between devices. <a class="link" href="#">Compare them</a></p>
+        </div>
+      </div>
+      <p class="sample">Sample data from the app's demo mode. The per-day week counts are illustrative.</p>
+    </div>
+  </section>
+
+  <section class="option b" data-choice="brush">
+    <div class="option-head">
+      <div>
+        <h2>B. Brush (editorial, closer to your reference)</h2>
+        <p>The date tile carries a dry-brush ink texture with the red sun behind it. Japanese labels are larger and red, set vertically like the reference. Navigation is a slim rail of icons (hover or focus one for its name; counts show what needs you). Bolder, more magazine-like.</p>
+      </div>
+      <button class="pick" type="button" onclick="pick(this)">Choose this one</button>
+    </div>
+    <div class="frame">
+      <div class="shell">
+        <nav class="rail" aria-label="Mockup navigation B">
+          <span class="mark" aria-hidden="true"></span>
+          <a class="on" href="#" aria-label="Overview" aria-current="page" data-tip="Overview"><svg><use href="#n-home"/></svg></a>
+          <a href="#" aria-label="Agenda" data-tip="Agenda"><svg><use href="#n-calendar"/></svg></a>
+          <a href="#" aria-label="Reminders, 4 due" data-tip="Reminders"><svg><use href="#n-check"/></svg><span class="count" aria-hidden="true">4</span></a>
+          <a href="#" aria-label="GitHub" data-tip="GitHub"><svg><use href="#n-github"/></svg></a>
+          <a href="#" aria-label="Sync review, 3 to review" data-tip="Sync review"><svg><use href="#n-refresh"/></svg><span class="count" aria-hidden="true">3</span></a>
+          <a class="settings" href="#" aria-label="Settings" data-tip="Settings"><svg><use href="#n-settings"/></svg></a>
+        </nav>
+        <div class="bento">
+          <div class="t hero">
+            <span class="sun" aria-hidden="true"></span>
+            <span class="kanji" lang="ja">十一月</span>
+            <p class="weekday">Thursday</p>
+            <p class="date-num">19</p>
+            <p class="hero-line">Good afternoon. Two overdue items to catch up on.</p>
+          </div>
+          <div class="t next">
+            <span class="kanji" lang="ja">次</span>
+            <h3>Next up</h3>
+            <p class="next-time">16:30</p>
+            <p class="next-title">Pick up the prescription</p>
+            <p class="muted">Medical · today</p>
+          </div>
+          <div class="t today">
+            <span class="kanji" lang="ja">今日</span>
+            <h3>Today</h3>
+            <ul class="rows">
+              <li class="done"><time>08:30</time><span>Water the plants</span></li>
+              <li><time>09:00</time><div>Pay the electricity bill<small>Payments</small></div></li>
+              <li><time>16:30</time><div>Pick up the prescription<small>Medical</small></div></li>
+              <li><time>daily</time><div>Take vitamin D<small>Every day</small></div></li>
+            </ul>
+          </div>
+          <div class="t over">
+            <span class="kanji" lang="ja">期限</span>
+            <h3>Overdue</h3>
+            <p style="margin:0">Reply to the landlord about the lease <small class="over-text">· Wed 18, 18:00</small></p>
+          </div>
+          <div class="t week">
+            <h3>This week</h3>
+            <div class="days">
+              <div class="is-today">Thu<b>3</b></div><div>Fri<b>1</b></div><div>Sat<b>0</b></div><div>Sun<b>0</b></div><div>Mon<b>1</b></div><div>Tue<b>0</b></div><div>Wed<b>1</b></div>
+            </div>
+          </div>
+          <div class="t sync">
+            <span class="kanji" lang="ja">同期</span>
+            <h3>Sync review</h3>
+            <p style="margin:0">3 changes disagree between devices. <a class="link" href="#">Compare them</a></p>
+          </div>
+        </div>
+      </div>
+      <p class="sample">Sample data from the app's demo mode. The per-day week counts are illustrative.</p>
+    </div>
+  </section>
+
+<script>
+  function pick(btn) {
+    const opt = btn.closest('.option');
+    document.querySelectorAll('.option').forEach(o => o.classList.remove('selected'));
+    opt.classList.add('selected');
+    document.querySelectorAll('.option .pick').forEach(b => b.textContent = 'Choose this one');
+    btn.textContent = 'Chosen';
+    if (typeof toggleSelect === 'function') toggleSelect(opt);
+  }
+</script>
+</body>
+</html>

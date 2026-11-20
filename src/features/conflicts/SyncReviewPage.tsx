@@ -42,6 +42,7 @@ export function SyncReviewPage() {
       <PageHeading
         eyebrow="Offline changes"
         title="Sync review"
+        jp="同期"
         lead="Two devices changed the same thing while one was offline. Nothing was overwritten."
         action={
           conflicts.data && (

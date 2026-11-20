@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- daymark app icon, concept "Sun and stroke": the red sun over one dry-brush ink stroke.
+       Master for `tauri icon`; shapes only (no filters), so every renderer draws it the same. -->
+  <rect width="1024" height="1024" fill="#111113"/>
+  <g fill="#8c8a86" fill-opacity="0.78">
+    <path d="M168 668c40-18 96-30 168-38 92-10 190-14 290-12 76 2 146 8 214 20l18 4c6 10 4 22-6 30-30 8-70 12-118 14-60 2-128 6-196 10-78 4-160 10-232 18-58 6-104 10-130 4-14-6-20-18-18-30 2-10 4-16 10-20z"/>
+    <path d="M200 710c70-10 150-16 240-18 90-2 180 0 262 6 54 4 96 10 126 18 4 8 0 16-10 18-40 2-96 2-160 0-80-2-170 0-258 4-74 4-142 8-196 6-12-6-14-16-4-34z" fill-opacity="0.55"/>
+  </g>
+  <!-- Dry gaps in the stroke, in the background colour. -->
+  <g fill="#111113">
+    <path d="M330 664c60-6 130-10 200-10l-2 6c-70 0-140 4-200 10z"/>
+    <path d="M560 690c70-2 140 0 200 6l-2 6c-60-6-130-8-198-6z"/>
+    <path d="M250 698c40-4 80-6 120-6l-1 5c-40 0-80 2-120 6z"/>
+  </g>
+  <circle cx="540" cy="452" r="192" fill="#e3392b"/>
+</svg>

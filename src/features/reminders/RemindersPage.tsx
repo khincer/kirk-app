@@ -42,6 +42,7 @@ export function RemindersPage({
       <PageHeading
         eyebrow="Stay on top of things"
         title="Reminders"
+        jp="備忘"
         lead="Small nudges for the things that matter."
         action={
           <button type="button" className="primary" onClick={() => openEditor({ itemId: null })}>
