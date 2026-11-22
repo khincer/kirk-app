@@ -20,6 +20,7 @@ use super::domain::{
 use super::hlc::{Hlc, HlcClock};
 use super::merge::Conflict;
 
+mod checklists;
 mod protected;
 mod remote;
 
@@ -72,6 +73,8 @@ pub enum RecordType {
     Category,
     /// The done state of one occurrence of a recurring item.
     Occurrence,
+    Checklist,
+    ChecklistEntry,
 }
 
 impl RecordType {
@@ -80,13 +83,21 @@ impl RecordType {
             Self::Item => "item",
             Self::Category => "category",
             Self::Occurrence => "occurrence",
+            Self::Checklist => "checklist",
+            Self::ChecklistEntry => "checklist_entry",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        [Self::Item, Self::Category, Self::Occurrence]
-            .into_iter()
-            .find(|t| t.as_str() == s)
+        [
+            Self::Item,
+            Self::Category,
+            Self::Occurrence,
+            Self::Checklist,
+            Self::ChecklistEntry,
+        ]
+        .into_iter()
+        .find(|t| t.as_str() == s)
     }
 }
 
@@ -242,6 +253,36 @@ CREATE TABLE occurrences (
     deleted_rev         TEXT
 );
 CREATE INDEX occurrences_by_item ON occurrences (item_id);
+"#,
+    r#"
+-- Undated checklists (shopping lists and the single "Needs" list) and their
+-- entries, synced as records of type `checklist` and `checklist_entry`.
+CREATE TABLE checklists (
+    id           TEXT PRIMARY KEY NOT NULL,
+    kind         TEXT NOT NULL,
+    kind_rev     TEXT,
+    name         TEXT NOT NULL,
+    name_rev     TEXT,
+    position     TEXT NOT NULL,
+    position_rev TEXT,
+    deleted      INTEGER NOT NULL DEFAULT 0,
+    deleted_rev  TEXT
+);
+
+CREATE TABLE checklist_entries (
+    id               TEXT PRIMARY KEY NOT NULL,
+    checklist_id     TEXT NOT NULL,
+    checklist_id_rev TEXT,
+    text             TEXT NOT NULL,
+    text_rev         TEXT,
+    done             INTEGER NOT NULL DEFAULT 0,
+    done_rev         TEXT,
+    position         TEXT NOT NULL,
+    position_rev     TEXT,
+    deleted          INTEGER NOT NULL DEFAULT 0,
+    deleted_rev      TEXT
+);
+CREATE INDEX checklist_entries_by_list ON checklist_entries (checklist_id);
 "#,
 ];
 
@@ -1313,7 +1354,10 @@ fn category_from_row(row: &Row<'_>) -> rusqlite::Result<Category> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::domain::{ItemFieldValue, ItemKind, TimeMode};
+    use crate::core::domain::{
+        Checklist, ChecklistEntry, ChecklistField, ChecklistKind, ItemFieldValue, ItemKind,
+        TimeMode,
+    };
     use crate::core::merge::FieldConflict;
     use crate::core::recurrence::Recurrence;
     use chrono::{NaiveDate, TimeZone, Utc};
@@ -1414,6 +1458,133 @@ mod tests {
         store.update_item(&edited).unwrap();
         assert_eq!(store.pending_record_count().unwrap(), 2);
         assert!(store.pending_outbox_count().unwrap() > 2);
+    }
+
+    fn shop_list(name: &str, position: &str) -> Checklist {
+        Checklist::new(ChecklistKind::Shop, name, position).unwrap()
+    }
+
+    fn entry_ids(store: &Store, list: Uuid) -> Vec<Uuid> {
+        store
+            .list_entries(list)
+            .unwrap()
+            .iter()
+            .map(|e| e.id)
+            .collect()
+    }
+
+    #[test]
+    fn checklist_crud_enqueues_every_field() {
+        let mut store = Store::open_in_memory().unwrap();
+        let list = store
+            .create_checklist(&shop_list("Groceries", "m"))
+            .unwrap();
+        assert_eq!(store.pending_outbox_count().unwrap(), 4);
+        assert_eq!(store.get_checklist(list.id).unwrap(), Some(list.clone()));
+        assert!(list.revs.get(ChecklistField::Name).is_some());
+        assert!(matches!(
+            store.create_checklist(&list),
+            Err(StoreError::AlreadyExists(_))
+        ));
+        store.soft_delete_checklist(list.id).unwrap();
+        assert!(store.list_checklists().unwrap().is_empty());
+        assert!(store.get_checklist(list.id).unwrap().unwrap().deleted);
+    }
+
+    #[test]
+    fn update_checklist_enqueues_only_changed_fields() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut list = store
+            .create_checklist(&shop_list("Groceries", "m"))
+            .unwrap();
+        let before = store.pending_outbox_count().unwrap();
+        assert_eq!(store.update_checklist(&list).unwrap(), list);
+        assert_eq!(store.pending_outbox_count().unwrap(), before);
+        list.name = "Market".into();
+        let updated = store.update_checklist(&list).unwrap();
+        assert_eq!(store.pending_outbox_count().unwrap(), before + 1);
+        assert_eq!(
+            store.get_checklist(list.id).unwrap().unwrap().name,
+            "Market"
+        );
+        assert!(updated.revs.get(ChecklistField::Name) > updated.revs.get(ChecklistField::Kind));
+    }
+
+    #[test]
+    fn list_checklists_orders_by_position() {
+        let mut store = Store::open_in_memory().unwrap();
+        let b = store.create_checklist(&shop_list("B", "b")).unwrap();
+        let c = store.create_checklist(&shop_list("C", "c")).unwrap();
+        let a = store.create_checklist(&shop_list("A", "a")).unwrap();
+        let ids: Vec<Uuid> = store
+            .list_checklists()
+            .unwrap()
+            .iter()
+            .map(|l| l.id)
+            .collect();
+        assert_eq!(ids, vec![a.id, b.id, c.id]);
+    }
+
+    #[test]
+    fn entries_crud_and_tombstones() {
+        let mut store = Store::open_in_memory().unwrap();
+        let list = store
+            .create_checklist(&shop_list("Groceries", "m"))
+            .unwrap();
+        let other = store.create_checklist(&shop_list("Other", "n")).unwrap();
+        let outbox = store.pending_outbox_count().unwrap();
+        let second = store
+            .create_entry(&ChecklistEntry::new(list.id, "Milk", "b").unwrap())
+            .unwrap();
+        let first = store
+            .create_entry(&ChecklistEntry::new(list.id, "Eggs", "a").unwrap())
+            .unwrap();
+        store
+            .create_entry(&ChecklistEntry::new(other.id, "Salt", "a").unwrap())
+            .unwrap();
+        assert_eq!(store.pending_outbox_count().unwrap(), outbox + 15);
+        assert_eq!(entry_ids(&store, list.id), vec![first.id, second.id]);
+
+        let mut done = first.clone();
+        done.done = true;
+        let before = store.pending_outbox_count().unwrap();
+        store.update_entry(&done).unwrap();
+        assert_eq!(store.pending_outbox_count().unwrap(), before + 1);
+        assert!(store.get_entry(first.id).unwrap().unwrap().done);
+
+        store.soft_delete_entry(second.id).unwrap();
+        assert_eq!(entry_ids(&store, list.id), vec![first.id]);
+        assert!(store.get_entry(second.id).unwrap().unwrap().deleted);
+    }
+
+    #[test]
+    fn migration_upgrades_existing_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kirk.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            let previous = MIGRATIONS.len() - 1;
+            for sql in &MIGRATIONS[..previous] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", previous as u32)
+                .unwrap();
+            conn.execute(
+                "INSERT INTO categories (id, name, default_time_mode) VALUES (?1, 'Home', 'floating')",
+                [Uuid::new_v4().to_string()],
+            )
+            .unwrap();
+        }
+        let mut store = Store::open(&path, None).unwrap();
+        assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len() as u32);
+        assert_eq!(store.list_categories().unwrap().len(), 1);
+        let list = store
+            .create_checklist(&shop_list("Groceries", "m"))
+            .unwrap();
+        store
+            .create_entry(&ChecklistEntry::new(list.id, "Milk", "a").unwrap())
+            .unwrap();
+        assert_eq!(store.list_entries(list.id).unwrap().len(), 1);
     }
 
     #[test]

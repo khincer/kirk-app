@@ -14,8 +14,8 @@ use super::{
     query_item, query_occurrence, write_category, write_item, write_occurrence,
 };
 use crate::core::domain::{
-    Category, CategoryField, FieldRevs, Item, ItemField, ItemFieldValue, ItemKind, OccurrenceField,
-    OccurrenceState, TimeMode,
+    Category, CategoryField, ChecklistEntryField, ChecklistField, FieldRevs, Item, ItemField,
+    ItemFieldValue, ItemKind, OccurrenceField, OccurrenceState, TimeMode,
 };
 use crate::core::hlc::Hlc;
 use crate::core::merge::{
@@ -281,7 +281,21 @@ fn field_names(record_type: RecordType) -> Vec<&'static str> {
             .into_iter()
             .map(OccurrenceField::as_str)
             .collect(),
+        RecordType::Checklist => ChecklistField::ALL
+            .into_iter()
+            .map(ChecklistField::as_str)
+            .collect(),
+        RecordType::ChecklistEntry => ChecklistEntryField::ALL
+            .into_iter()
+            .map(ChecklistEntryField::as_str)
+            .collect(),
     }
+}
+
+/// Checklist records are persisted locally but not applied from the server
+/// yet; this is the error every apply path reports for them.
+fn checklist_sync_unsupported(record_type: RecordType) -> StoreError {
+    StoreError::InvalidRemote(format!("{} sync not supported yet", record_type.as_str()))
 }
 
 fn deleted_json(record_type: RecordType, deleted: bool) -> Json {
@@ -289,7 +303,10 @@ fn deleted_json(record_type: RecordType, deleted: bool) -> Json {
         RecordType::Item => {
             serde_json::to_value(ItemFieldValue::Deleted(deleted)).unwrap_or(Json::Bool(deleted))
         }
-        RecordType::Category | RecordType::Occurrence => Json::Bool(deleted),
+        RecordType::Category
+        | RecordType::Occurrence
+        | RecordType::Checklist
+        | RecordType::ChecklistEntry => Json::Bool(deleted),
     }
 }
 
@@ -363,6 +380,10 @@ fn load_record(
                 map.revs.insert(field.as_str().into(), rev.clone());
             }
         }
+        // Handled when checklist sync lands.
+        RecordType::Checklist | RecordType::ChecklistEntry => {
+            return Err(checklist_sync_unsupported(record_type));
+        }
     }
     Ok(Some(map))
 }
@@ -425,6 +446,10 @@ fn save_record(
                 }
             }
             write_occurrence(conn, &occurrence)
+        }
+        // Handled when checklist sync lands.
+        RecordType::Checklist | RecordType::ChecklistEntry => {
+            Err(checklist_sync_unsupported(record_type))
         }
     }
 }
@@ -524,11 +549,19 @@ fn field_conflict(
             local_value: local.clone(),
             remote_value: remote.clone(),
         }),
+        // Handled when checklist sync lands.
+        RecordType::Checklist | RecordType::ChecklistEntry => {
+            return Err(checklist_sync_unsupported(record_type));
+        }
     })
 }
 
-fn delete_conflict(record_type: RecordType, deleted_side: Side, edited: &[String]) -> Conflict {
-    match record_type {
+fn delete_conflict(
+    record_type: RecordType,
+    deleted_side: Side,
+    edited: &[String],
+) -> StoreResult<Conflict> {
+    Ok(match record_type {
         RecordType::Item => Conflict::DeleteVsEdit {
             deleted_side,
             edited_fields: edited.iter().filter_map(|f| ItemField::parse(f)).collect(),
@@ -547,7 +580,11 @@ fn delete_conflict(record_type: RecordType, deleted_side: Side, edited: &[String
                 .filter_map(|f| OccurrenceField::parse(f))
                 .collect(),
         },
-    }
+        // Handled when checklist sync lands.
+        RecordType::Checklist | RecordType::ChecklistEntry => {
+            return Err(checklist_sync_unsupported(record_type));
+        }
+    })
 }
 
 /// Inserts the conflict for `(record_id, field)` or, if one is open, replaces
@@ -667,7 +704,7 @@ fn apply_record(
             && !locally_edited.is_empty()
         {
             // Rule 4.
-            let detail = delete_conflict(record_type, Side::Remote, &locally_edited);
+            let detail = delete_conflict(record_type, Side::Remote, &locally_edited)?;
             upsert_conflict(tx, record_type, id, field, &detail, &r.value, Some(&r.rev))?;
             report.conflicts += 1;
             continue;
@@ -688,7 +725,7 @@ fn apply_record(
         && !remote_edited.is_empty()
         && !open_conflicts(tx, id)?.contains_key(DELETED)
     {
-        let detail = delete_conflict(record_type, Side::Local, &remote_edited);
+        let detail = delete_conflict(record_type, Side::Local, &remote_edited)?;
         upsert_conflict(
             tx,
             record_type,

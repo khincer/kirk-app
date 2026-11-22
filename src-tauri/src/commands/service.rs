@@ -292,6 +292,13 @@ pub fn list_conflicts(store: &Store) -> CommandResult<Vec<ConflictDto>> {
                     occurrence_title(store, stored.record_id)?,
                     chrono_tz::UTC,
                 ),
+                // Handled when checklist sync lands: no checklist conflict is
+                // ever stored before then.
+                RecordType::Checklist | RecordType::ChecklistEntry => {
+                    return Err(CommandError::invalid_input(
+                        "checklist conflicts are not supported yet",
+                    ));
+                }
             };
             let (field_label, local_value, remote_value) =
                 describe_conflict(store, &stored.conflict, zone)?;
