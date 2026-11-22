@@ -659,6 +659,33 @@ mod tests {
         }
     }
 
+    /// A migration that adds a record type resets the pull cursor to 0
+    /// (docs/sync.md). Pulling everything again must be a no-op for what the
+    /// device already holds, including its pending edits.
+    #[test]
+    fn pull_after_cursor_reset_converges() {
+        let server = MemoryTransport::new();
+        let (mut a, mut b, list, milk, eggs) = two_devices_with_list(&server);
+        untick(&mut a, milk.id);
+        engine().sync_once(&mut a, &server).unwrap();
+        let mut pending = b.get_entry(eggs.id).unwrap().unwrap();
+        pending.text = "free-range eggs".into();
+        b.update_entry(&pending).unwrap();
+
+        b.set_server_cursor("0").unwrap();
+        let report = engine().sync_once(&mut b, &server).unwrap();
+        engine().sync_once(&mut a, &server).unwrap();
+
+        assert_eq!(report.conflicts, 0);
+        assert!(report.pulled > 0, "everything was pulled again");
+        assert_converged(&a, &b, list.id, &[milk.id, eggs.id]);
+        assert!(!b.get_entry(milk.id).unwrap().unwrap().done);
+        assert_eq!(
+            a.get_entry(eggs.id).unwrap().unwrap().text,
+            "free-range eggs"
+        );
+    }
+
     #[test]
     fn checklist_syncs_to_second_device() {
         let server = MemoryTransport::new();

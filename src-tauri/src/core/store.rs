@@ -283,6 +283,11 @@ CREATE TABLE checklist_entries (
     deleted_rev      TEXT
 );
 CREATE INDEX checklist_entries_by_list ON checklist_entries (checklist_id);
+
+-- A migration that adds a record type resets the pull cursor to 0: rows of
+-- types this device did not know were skipped, and re-pulling is idempotent
+-- (docs/sync.md). A new database has no cursor and keeps none.
+UPDATE sync_state SET value = '0' WHERE key = 'server_cursor';
 "#,
 ];
 
@@ -1632,6 +1637,33 @@ mod tests {
             .create_entry(&ChecklistEntry::new(list.id, "Milk", "a").unwrap())
             .unwrap();
         assert_eq!(store.list_entries(list.id).unwrap().len(), 1);
+    }
+
+    /// Rows of record types a device did not know were skipped on pull; the
+    /// migration that adds checklists pulls everything again.
+    #[test]
+    fn checklist_migration_resets_pull_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kirk.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            let previous = MIGRATIONS.len() - 1;
+            assert!(MIGRATIONS[previous].contains("CREATE TABLE checklists"));
+            for sql in &MIGRATIONS[..previous] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", previous as u32)
+                .unwrap();
+            put_state(&conn, STATE_SERVER_CURSOR, "42").unwrap();
+        }
+        let store = Store::open(&path, None).unwrap();
+        assert_eq!(store.server_cursor().unwrap().as_deref(), Some("0"));
+    }
+
+    #[test]
+    fn checklist_migration_on_a_new_database_stores_no_cursor() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(store.server_cursor().unwrap(), None);
     }
 
     #[test]
