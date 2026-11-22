@@ -144,10 +144,9 @@ impl Store {
             clock: &mut self.clock,
             now,
         };
-        let mut changed_entries: Vec<Uuid> = Vec::new();
+        let mut changed_entries: Vec<(Uuid, Hlc)> = Vec::new();
         for ((record_type, record_id), fields) in &records {
-            let applied_before = report.applied;
-            apply_record(
+            let newest = apply_record(
                 &tx,
                 &mut local,
                 *record_type,
@@ -155,8 +154,10 @@ impl Store {
                 fields,
                 &mut report,
             )?;
-            if *record_type == RecordType::ChecklistEntry && report.applied > applied_before {
-                changed_entries.push(*record_id);
+            if *record_type == RecordType::ChecklistEntry
+                && let Some(rev) = newest
+            {
+                changed_entries.push((*record_id, rev));
             }
         }
         restore_parents_of(&tx, &mut local, &changed_entries)?;
@@ -740,14 +741,38 @@ fn entries_pending(tx: &Connection, id: Uuid) -> StoreResult<bool> {
     )?)
 }
 
-/// Restores every tombstoned checklist that holds one of `entries` while
-/// that entry is live.
+/// Whether the latest pending outbox change of checklist `id` deletes it.
+fn delete_pending(tx: &Connection, id: Uuid) -> StoreResult<bool> {
+    let latest: Option<String> = tx
+        .query_row(
+            "SELECT value FROM outbox WHERE record_id = ?1 AND field = ?2
+             ORDER BY id DESC LIMIT 1",
+            params![id.to_string(), DELETED],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(latest.is_some_and(|v| v == deleted_json(RecordType::Checklist, true).to_string()))
+}
+
+/// Restores the tombstoned checklist of each live entry in `entries` (with
+/// the newest revision the batch applied to it) when the entry change is
+/// concurrent with or newer than the delete: the delete is still a local
+/// pending change, or the entry revision is newer than the checklist's
+/// `deleted` revision. An entry the deleting device had already seen is
+/// older than its delete, so a device pulling both (e.g. a fresh install)
+/// keeps the list deleted.
+///
+/// Remaining window: if the deleting device already pushed its delete
+/// without having pulled an entry created earlier in wall time on another
+/// device, that entry's revision is older than the delete and it stays
+/// hidden with the list.
 fn restore_parents_of(
     tx: &Connection,
     local: &mut LocalWrites<'_>,
-    entries: &[Uuid],
+    entries: &[(Uuid, Hlc)],
 ) -> StoreResult<()> {
-    for &entry_id in entries {
+    for (entry_id, entry_rev) in entries {
+        let entry_id = *entry_id;
         let Some(entry) = query_entry(tx, entry_id)? else {
             continue;
         };
@@ -759,6 +784,13 @@ fn restore_parents_of(
             continue;
         };
         if list.value(DELETED)? != &deleted_json(RecordType::Checklist, true) {
+            continue;
+        }
+        let newer = list
+            .revs
+            .get(DELETED)
+            .is_none_or(|deleted| entry_rev > deleted);
+        if !newer && !delete_pending(tx, parent)? {
             continue;
         }
         local.restore(tx, RecordType::Checklist, parent, &mut list)?;
@@ -774,7 +806,7 @@ fn apply_record(
     id: Uuid,
     remote: &BTreeMap<String, &RemoteFieldValue>,
     report: &mut ApplyReport,
-) -> StoreResult<()> {
+) -> StoreResult<Option<Hlc>> {
     let known = field_names(record_type);
     let mut remote: Vec<&RemoteFieldValue> = remote.values().copied().collect();
     // Fields this build does not know (a newer client wrote them) are ignored.
@@ -792,6 +824,7 @@ fn apply_record(
     let open = open_conflicts(tx, id)?;
     let locally_edited: Vec<String> = pending.keys().filter(|f| *f != DELETED).cloned().collect();
     let mut remote_edited: Vec<String> = Vec::new();
+    let mut newest_applied: Option<Hlc> = None;
 
     for r in remote {
         let field = r.field.as_str();
@@ -876,6 +909,7 @@ fn apply_record(
         if field != DELETED {
             remote_edited.push(field.into());
         }
+        newest_applied = newest_applied.max(Some(r.rev.clone()));
         report.applied += 1;
     }
 
@@ -910,18 +944,18 @@ fn apply_record(
             set_base_rev(tx, id, field, Some(rev))?;
         }
     }
-    Ok(())
+    Ok(newest_applied)
 }
 
 /// Stages values of a record not known locally and materializes the record
-/// once every field has arrived.
+/// once every field has arrived; returns the newest revision written then.
 fn stage_new_record(
     tx: &Connection,
     record_type: RecordType,
     id: Uuid,
     remote: &[&RemoteFieldValue],
     report: &mut ApplyReport,
-) -> StoreResult<()> {
+) -> StoreResult<Option<Hlc>> {
     for r in remote {
         tx.execute(
             "INSERT INTO remote_staging (record_type, record_id, field, value, rev)
@@ -961,7 +995,7 @@ fn stage_new_record(
         .all(|f| map.values.contains_key(*f))
     {
         report.staged += remote.len();
-        return Ok(());
+        return Ok(None);
     }
     save_record(tx, record_type, id, &map)?;
     for (field, rev) in &map.revs {
@@ -972,7 +1006,7 @@ fn stage_new_record(
         [id.to_string()],
     )?;
     report.applied += remote.len();
-    Ok(())
+    Ok(map.revs.values().max().cloned())
 }
 
 fn parse_record_type(s: &str) -> StoreResult<RecordType> {

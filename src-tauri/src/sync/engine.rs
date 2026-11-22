@@ -776,6 +776,48 @@ mod tests {
     }
 
     #[test]
+    fn fresh_device_does_not_restore_a_deleted_list() {
+        let server = MemoryTransport::new();
+        let mut a = Store::open_in_memory().unwrap();
+        let list = a
+            .create_checklist(&Checklist::new(ChecklistKind::Shop, "Groceries", "a0").unwrap())
+            .unwrap();
+        let entry = a
+            .create_entry(&ChecklistEntry::new(list.id, "milk", "a0").unwrap())
+            .unwrap();
+        engine().sync_once(&mut a, &server).unwrap();
+        a.soft_delete_checklist(list.id).unwrap();
+        engine().sync_once(&mut a, &server).unwrap();
+
+        let mut c = Store::open_in_memory().unwrap();
+        engine().sync_once(&mut c, &server).unwrap();
+        engine().sync_once(&mut a, &server).unwrap();
+
+        for store in [&a, &c] {
+            assert!(store.get_checklist(list.id).unwrap().unwrap().deleted);
+        }
+        assert_converged(&a, &c, list.id, &[entry.id]);
+    }
+
+    #[test]
+    fn add_then_delete_on_same_device_keeps_list_deleted() {
+        let server = MemoryTransport::new();
+        let (mut a, mut b, list, milk, eggs) = two_devices_with_list(&server);
+        let bread = a
+            .create_entry(&ChecklistEntry::new(list.id, "bread", "a2").unwrap())
+            .unwrap();
+        a.soft_delete_checklist(list.id).unwrap();
+
+        engine().sync_once(&mut a, &server).unwrap();
+        engine().sync_once(&mut b, &server).unwrap();
+
+        for store in [&a, &b] {
+            assert!(store.get_checklist(list.id).unwrap().unwrap().deleted);
+        }
+        assert_converged(&a, &b, list.id, &[milk.id, eggs.id, bread.id]);
+    }
+
+    #[test]
     fn same_field_edit_raises_checklist_conflict() {
         let server = MemoryTransport::new();
         let (mut a, mut b, list, _, _) = two_devices_with_list(&server);
