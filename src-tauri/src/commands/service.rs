@@ -19,7 +19,7 @@ use crate::core::domain::{
     OccurrenceField, TimeMode,
 };
 use crate::core::merge::{Conflict, Side};
-use crate::core::position::between;
+use crate::core::position::between_unique;
 use crate::core::recurrence::{
     Frequency, Recurrence, Weekday, next_occurrence, next_pending_occurrence, occurrence_date,
 };
@@ -280,7 +280,7 @@ pub fn list_checklists(store: &Store) -> CommandResult<Vec<ChecklistDto>> {
 
 pub fn create_checklist(store: &mut Store, input: &ChecklistInput) -> CommandResult<ChecklistDto> {
     let last = shop_lists(store)?.pop();
-    let position = between(last.as_ref().map(|l| l.position.as_str()), None);
+    let position = between_unique(last.as_ref().map(|l| l.position.as_str()), None);
     let list = Checklist::new(ChecklistKind::Shop, input.name.trim(), position)
         .map_err(StoreError::from)?;
     let list = store.create_checklist(&list)?;
@@ -354,7 +354,7 @@ pub fn create_checklist_entry(
 ) -> CommandResult<ChecklistEntryDto> {
     let list = live_checklist(store, parse_id(checklist_id)?)?;
     let last = store.list_entries(list.id)?.pop();
-    let position = between(last.as_ref().map(|e| e.position.as_str()), None);
+    let position = between_unique(last.as_ref().map(|e| e.position.as_str()), None);
     let entry = ChecklistEntry::new(list.id, text.trim(), position).map_err(StoreError::from)?;
     Ok(entry_dto(&store.create_entry(&entry)?))
 }
@@ -480,11 +480,19 @@ fn drop_target<T>(
 }
 
 /// The sort key for `target`, or `None` when the record stays.
+///
+/// Siblings that share the anchor's key (written by two devices offline)
+/// are skipped: the record lands after all of them, before the next
+/// distinct key, so `between` never gets two equal keys.
 fn position_for(others: &[&str], target: &Drop) -> Option<String> {
     match target {
         Drop::Stay => None,
-        Drop::Top => Some(between(None, others.first().copied())),
-        Drop::After(i) => Some(between(Some(others[*i]), others.get(i + 1).copied())),
+        Drop::Top => Some(between_unique(None, others.first().copied())),
+        Drop::After(i) => {
+            let anchor = others[*i];
+            let next = others[i + 1..].iter().copied().find(|k| *k != anchor);
+            Some(between_unique(Some(anchor), next))
+        }
     }
 }
 

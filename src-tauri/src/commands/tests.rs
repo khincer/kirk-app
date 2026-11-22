@@ -1023,6 +1023,66 @@ fn reorder_entry_to_first_and_between() {
     assert_eq!(entry_texts(&store, &list.id), ["c", "b", "a"]);
 }
 
+/// Two devices appending offline can write the same key. Moving entries
+/// next to such a pair must not hand `between` two equal keys.
+#[test]
+fn duplicate_keys_reorder_between_them() {
+    let mut store = store();
+    let list = new_list(&mut store, "Groceries");
+    let a = add_entry(&mut store, &list.id, "a");
+    let b = add_entry(&mut store, &list.id, "b");
+    let c = add_entry(&mut store, &list.id, "c");
+    let d = add_entry(&mut store, &list.id, "d");
+    let mut set_position = |id: &str, position: &str| {
+        let mut entry = store
+            .get_entry(uuid::Uuid::parse_str(id).unwrap())
+            .unwrap()
+            .unwrap();
+        entry.position = position.into();
+        store.update_entry(&entry).unwrap();
+    };
+    // `a` and `b` share a key; `c` sits just above it, so a key merely
+    // "above the pair" would land after `c`.
+    set_position(&a.id, "U");
+    set_position(&b.id, "U");
+    set_position(&c.id, "UV");
+    set_position(&d.id, "z");
+    // Ties sort by id.
+    let pair = entry_texts(&store, &list.id)[..2].to_vec();
+    let (first, second) = (pair[0].clone(), pair[1].clone());
+    let id_of = |text: &str| {
+        if text == "a" {
+            a.id.clone()
+        } else {
+            b.id.clone()
+        }
+    };
+
+    // After the first twin: lands after the pair (they share one key) and
+    // before the next distinct neighbour.
+    service::reorder_checklist_entry(&mut store, &d.id, Some(&id_of(&first))).unwrap();
+    assert_eq!(
+        entry_texts(&store, &list.id),
+        [first.as_str(), second.as_str(), "d", "c"]
+    );
+    // After the second twin.
+    service::reorder_checklist_entry(&mut store, &d.id, None).unwrap();
+    service::reorder_checklist_entry(&mut store, &d.id, Some(&id_of(&second))).unwrap();
+    assert_eq!(
+        entry_texts(&store, &list.id),
+        [first.as_str(), second.as_str(), "d", "c"]
+    );
+    // One twin moved after the other.
+    service::reorder_checklist_entry(&mut store, &id_of(&first), Some(&id_of(&second))).unwrap();
+    assert_eq!(
+        entry_texts(&store, &list.id),
+        [second.as_str(), first.as_str(), "d", "c"]
+    );
+    // To the top, ahead of the pair.
+    service::reorder_checklist_entry(&mut store, &d.id, None).unwrap();
+    assert_eq!(entry_texts(&store, &list.id)[0], "d");
+}
+
 #[test]
 fn seed_needs_list_is_idempotent() {
     let mut store = store();
