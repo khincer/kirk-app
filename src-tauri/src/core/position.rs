@@ -18,18 +18,24 @@ fn digit_at(key: &[u8], i: usize) -> u8 {
 
 /// Returns a key that sorts strictly between `before` and `after` (`None` is an open end).
 ///
-/// With `before < after` and both valid, the result is always strictly between them.
-/// `after == before + "0"*k` leaves no room inside the alphabet, so the result then uses
-/// a `/` (sorts below `0`) to stay strictly between instead of panicking.
+/// Every key returned stays inside `0-9A-Za-z` and never ends in `'0'`, so two keys produced
+/// by this function always have room between them. Inputs must therefore not end in `'0'`
+/// and must satisfy `before < after`; both are `debug_assert!`ed. In release builds an
+/// invalid `after` (only possible with corrupted data) does not panic: the call behaves as
+/// `between(before, None)` and returns a key strictly greater than `before`.
 pub fn between(before: Option<&str>, after: Option<&str>) -> String {
     let a = before.unwrap_or("").as_bytes();
-    let b = after.map(str::as_bytes);
+    let mut b = after.map(str::as_bytes);
 
-    if let Some(b) = b {
-        if !b.is_empty() && b.starts_with(a) && b[a.len()..].iter().all(|c| *c == b'0') {
-            let mut out = b[..b.len() - 1].to_vec();
-            out.extend_from_slice(b"/U");
-            return String::from_utf8(out).expect("ascii key");
+    debug_assert!(a.last() != Some(&b'0'), "before must not end in '0'");
+    if let Some(bytes) = b {
+        debug_assert!(
+            bytes.last().is_some_and(|c| *c != b'0'),
+            "after must be non-empty and not end in '0'"
+        );
+        debug_assert!(a < bytes, "before must sort strictly below after");
+        if bytes.last().is_none_or(|c| *c == b'0') || a >= bytes {
+            b = None;
         }
     }
     midpoint(a, b)
@@ -65,6 +71,10 @@ fn midpoint(a: &[u8], b: Option<&[u8]>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn in_alphabet_no_trailing_zero(k: &str) -> bool {
+        !k.is_empty() && k.bytes().all(|c| DIGITS.contains(&c)) && !k.ends_with('0')
+    }
 
     #[test]
     fn first_key() {
@@ -112,8 +122,31 @@ mod tests {
     }
 
     #[test]
-    fn between_adjacent_keys() {
-        let k = between(Some("U"), Some("U0"));
-        assert!(k.as_str() > "U" && k.as_str() < "U0", "{k}");
+    fn between_tight_neighbours() {
+        let k = between(Some("U"), Some("U1"));
+        assert!(k.as_str() > "U" && k.as_str() < "U1", "{k}");
+        assert!(in_alphabet_no_trailing_zero(&k));
+    }
+
+    #[test]
+    fn generated_keys_never_end_in_zero() {
+        let a = "U".to_string();
+        let mut last = between(Some(&a), None);
+        assert!(in_alphabet_no_trailing_zero(&last));
+        for _ in 0..50 {
+            let k = between(Some(&a), Some(&last));
+            assert!(in_alphabet_no_trailing_zero(&k), "{k}");
+            last = k;
+        }
+        let mut first = "U".to_string();
+        for _ in 0..50 {
+            first = between(None, Some(&first));
+            assert!(in_alphabet_no_trailing_zero(&first), "{first}");
+        }
+        let mut tail = "U".to_string();
+        for _ in 0..50 {
+            tail = between(Some(&tail), None);
+            assert!(in_alphabet_no_trailing_zero(&tail), "{tail}");
+        }
     }
 }
