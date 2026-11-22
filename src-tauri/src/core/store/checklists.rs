@@ -232,7 +232,7 @@ pub(super) fn query_entry(conn: &Connection, id: Uuid) -> StoreResult<Option<Che
         .optional()?)
 }
 
-fn write_checklist(conn: &Connection, list: &Checklist) -> StoreResult<()> {
+pub(super) fn write_checklist(conn: &Connection, list: &Checklist) -> StoreResult<()> {
     let mut values = vec![Value::Text(list.id.to_string())];
     for field in ChecklistField::ALL {
         values.push(match field {
@@ -246,7 +246,7 @@ fn write_checklist(conn: &Connection, list: &Checklist) -> StoreResult<()> {
     upsert(conn, "checklists", &checklist_columns(), values)
 }
 
-fn write_entry(conn: &Connection, entry: &ChecklistEntry) -> StoreResult<()> {
+pub(super) fn write_entry(conn: &Connection, entry: &ChecklistEntry) -> StoreResult<()> {
     let mut values = vec![Value::Text(entry.id.to_string())];
     for field in ChecklistEntryField::ALL {
         values.push(match field {

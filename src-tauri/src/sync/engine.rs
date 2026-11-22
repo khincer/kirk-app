@@ -167,9 +167,10 @@ impl SyncEngine {
 mod tests {
     use super::*;
     use crate::core::domain::{
-        Item, ItemField, ItemFieldValue, ItemKind, OccurrenceField, OccurrenceState, TimeMode,
+        Checklist, ChecklistEntry, ChecklistField, ChecklistKind, Item, ItemField, ItemFieldValue,
+        ItemKind, OccurrenceField, OccurrenceState, TimeMode,
     };
-    use crate::core::merge::{Conflict, OccurrenceFieldConflict, Side};
+    use crate::core::merge::{ChecklistFieldConflict, Conflict, OccurrenceFieldConflict, Side};
     use crate::core::store::{ConflictChoice, RecordType, RemoteFieldValue};
     use crate::sync::memory::MemoryTransport;
     use crate::sync::transport::PulledBatch;
@@ -617,6 +618,189 @@ mod tests {
         let report = engine().sync_once(&mut b, &server).unwrap();
         assert_eq!(report.pulled, 0);
         assert_eq!(server.pull_calls()[calls_before].0, server.last_seq());
+    }
+
+    // ----- checklists -----
+
+    /// Two devices that both hold a synced shopping list with two entries
+    /// ("milk" before "eggs"); "milk" is done.
+    fn two_devices_with_list(
+        server: &MemoryTransport,
+    ) -> (Store, Store, Checklist, ChecklistEntry, ChecklistEntry) {
+        let mut a = Store::open_in_memory().unwrap();
+        let mut b = Store::open_in_memory().unwrap();
+        let list = a
+            .create_checklist(&Checklist::new(ChecklistKind::Shop, "Groceries", "a0").unwrap())
+            .unwrap();
+        let mut milk = ChecklistEntry::new(list.id, "milk", "a0").unwrap();
+        milk.done = true;
+        let milk = a.create_entry(&milk).unwrap();
+        let eggs = a
+            .create_entry(&ChecklistEntry::new(list.id, "eggs", "a1").unwrap())
+            .unwrap();
+        engine().sync_once(&mut a, server).unwrap();
+        engine().sync_once(&mut b, server).unwrap();
+        (a, b, list, milk, eggs)
+    }
+
+    /// Asserts both devices hold identical copies of the list and its
+    /// entries, with no conflicts and nothing left to push.
+    fn assert_converged(a: &Store, b: &Store, list: uuid::Uuid, entries: &[uuid::Uuid]) {
+        for store in [a, b] {
+            assert!(store.list_conflicts().unwrap().is_empty());
+            assert_eq!(store.pending_outbox_count().unwrap(), 0);
+        }
+        assert_eq!(
+            a.get_checklist(list).unwrap(),
+            b.get_checklist(list).unwrap()
+        );
+        for &id in entries {
+            assert_eq!(a.get_entry(id).unwrap(), b.get_entry(id).unwrap());
+        }
+    }
+
+    #[test]
+    fn checklist_syncs_to_second_device() {
+        let server = MemoryTransport::new();
+        let (a, b, list, milk, eggs) = two_devices_with_list(&server);
+
+        let on_b = b.get_checklist(list.id).unwrap().unwrap();
+        assert_eq!(on_b.name, "Groceries");
+        let texts: Vec<String> = b
+            .list_entries(list.id)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.text)
+            .collect();
+        assert_eq!(texts, vec!["milk", "eggs"]);
+        assert_converged(&a, &b, list.id, &[milk.id, eggs.id]);
+    }
+
+    fn untick(store: &mut Store, id: uuid::Uuid) {
+        let mut entry = store.get_entry(id).unwrap().unwrap();
+        entry.done = false;
+        store.update_entry(&entry).unwrap();
+    }
+
+    fn assert_entry_live_and_undone(a: &Store, b: &Store, id: uuid::Uuid) {
+        for store in [a, b] {
+            let entry = store.get_entry(id).unwrap().unwrap();
+            assert!(!entry.deleted, "the edit wins over the tombstone");
+            assert!(!entry.done);
+        }
+    }
+
+    #[test]
+    fn clear_done_vs_untick_keeps_entry() {
+        let server = MemoryTransport::new();
+        let (mut a, mut b, list, milk, eggs) = two_devices_with_list(&server);
+        a.soft_delete_entry(milk.id).unwrap();
+        untick(&mut b, milk.id);
+
+        engine().sync_once(&mut a, &server).unwrap();
+        let report = engine().sync_once(&mut b, &server).unwrap();
+        engine().sync_once(&mut a, &server).unwrap();
+
+        assert_eq!(report.conflicts, 0);
+        assert_entry_live_and_undone(&a, &b, milk.id);
+        assert_converged(&a, &b, list.id, &[milk.id, eggs.id]);
+    }
+
+    #[test]
+    fn clear_done_vs_untick_keeps_entry_when_untick_syncs_first() {
+        let server = MemoryTransport::new();
+        let (mut a, mut b, list, milk, eggs) = two_devices_with_list(&server);
+        a.soft_delete_entry(milk.id).unwrap();
+        untick(&mut b, milk.id);
+
+        engine().sync_once(&mut b, &server).unwrap();
+        let report = engine().sync_once(&mut a, &server).unwrap();
+        engine().sync_once(&mut b, &server).unwrap();
+
+        assert_eq!(report.conflicts, 0);
+        assert_entry_live_and_undone(&a, &b, milk.id);
+        assert_converged(&a, &b, list.id, &[milk.id, eggs.id]);
+    }
+
+    fn assert_list_restored_with(a: &Store, b: &Store, list: uuid::Uuid, added: uuid::Uuid) {
+        for store in [a, b] {
+            assert!(!store.get_checklist(list).unwrap().unwrap().deleted);
+            assert!(
+                store
+                    .list_entries(list)
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.id == added)
+            );
+        }
+    }
+
+    /// Syncs `first`, `second`, `first`, `second`; no round opens a conflict.
+    fn sync_alternating(first: &mut Store, second: &mut Store, server: &MemoryTransport) {
+        for _ in 0..2 {
+            for store in [&mut *first, &mut *second] {
+                let report = engine().sync_once(store, server).unwrap();
+                assert_eq!(report.conflicts, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn delete_list_vs_offline_add_restores_list() {
+        let server = MemoryTransport::new();
+        let (mut a, mut b, list, milk, eggs) = two_devices_with_list(&server);
+        a.soft_delete_checklist(list.id).unwrap();
+        let bread = b
+            .create_entry(&ChecklistEntry::new(list.id, "bread", "a2").unwrap())
+            .unwrap();
+
+        sync_alternating(&mut a, &mut b, &server);
+
+        assert_list_restored_with(&a, &b, list.id, bread.id);
+        assert_converged(&a, &b, list.id, &[milk.id, eggs.id, bread.id]);
+    }
+
+    #[test]
+    fn delete_list_vs_offline_add_restores_list_when_add_syncs_first() {
+        let server = MemoryTransport::new();
+        let (mut a, mut b, list, milk, eggs) = two_devices_with_list(&server);
+        a.soft_delete_checklist(list.id).unwrap();
+        let bread = b
+            .create_entry(&ChecklistEntry::new(list.id, "bread", "a2").unwrap())
+            .unwrap();
+
+        sync_alternating(&mut b, &mut a, &server);
+
+        assert_list_restored_with(&a, &b, list.id, bread.id);
+        assert_converged(&a, &b, list.id, &[milk.id, eggs.id, bread.id]);
+    }
+
+    #[test]
+    fn same_field_edit_raises_checklist_conflict() {
+        let server = MemoryTransport::new();
+        let (mut a, mut b, list, _, _) = two_devices_with_list(&server);
+        for (store, name) in [(&mut a, "From A"), (&mut b, "From B")] {
+            let mut renamed = store.get_checklist(list.id).unwrap().unwrap();
+            renamed.name = name.into();
+            store.update_checklist(&renamed).unwrap();
+        }
+
+        engine().sync_once(&mut a, &server).unwrap();
+        let report = engine().sync_once(&mut b, &server).unwrap();
+
+        assert_eq!(report.conflicts, 1);
+        let conflicts = b.list_conflicts().unwrap();
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].record_type, RecordType::Checklist);
+        assert_eq!(
+            conflicts[0].conflict,
+            Conflict::ChecklistField(ChecklistFieldConflict {
+                field: ChecklistField::Name,
+                local_value: serde_json::json!("From B"),
+                remote_value: serde_json::json!("From A"),
+            })
+        );
+        assert_eq!(b.get_checklist(list.id).unwrap().unwrap().name, "From B");
     }
 
     #[test]

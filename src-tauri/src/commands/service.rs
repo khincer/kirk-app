@@ -383,6 +383,16 @@ fn describe_conflict(
                 .collect();
             delete_vs_edit(*deleted_side, &edited)
         }
+        Conflict::ChecklistField(c) => (
+            c.field.as_str().into(),
+            json_text(&c.local_value),
+            json_text(&c.remote_value),
+        ),
+        Conflict::ChecklistEntryField(c) => (
+            c.field.as_str().into(),
+            json_text(&c.local_value),
+            json_text(&c.remote_value),
+        ),
     })
 }
 
@@ -423,7 +433,11 @@ fn deleted_side(conflict: &Conflict) -> Option<Side> {
         Conflict::DeleteVsEdit { deleted_side, .. }
         | Conflict::CategoryDeleteVsEdit { deleted_side, .. }
         | Conflict::OccurrenceDeleteVsEdit { deleted_side, .. } => Some(*deleted_side),
-        Conflict::Field(_) | Conflict::CategoryField(_) | Conflict::OccurrenceField(_) => None,
+        Conflict::Field(_)
+        | Conflict::CategoryField(_)
+        | Conflict::OccurrenceField(_)
+        | Conflict::ChecklistField(_)
+        | Conflict::ChecklistEntryField(_) => None,
     }
 }
 

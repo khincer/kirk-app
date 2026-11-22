@@ -8,7 +8,10 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::domain::{CategoryField, FieldRevs, Item, ItemField, ItemFieldValue, OccurrenceField};
+use super::domain::{
+    CategoryField, ChecklistEntryField, ChecklistField, FieldRevs, Item, ItemField, ItemFieldValue,
+    OccurrenceField,
+};
 use super::hlc::Hlc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +44,23 @@ pub struct OccurrenceFieldConflict {
     pub remote_value: serde_json::Value,
 }
 
+/// Same-field conflict on a checklist; values are the synced JSON encoding.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChecklistFieldConflict {
+    pub field: ChecklistField,
+    pub local_value: serde_json::Value,
+    pub remote_value: serde_json::Value,
+}
+
+/// Same-field conflict on a checklist entry; values are the synced JSON
+/// encoding.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChecklistEntryFieldConflict {
+    pub field: ChecklistEntryField,
+    pub local_value: serde_json::Value,
+    pub remote_value: serde_json::Value,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Conflict {
     /// The same field was changed on both sides to different values.
@@ -66,6 +86,12 @@ pub enum Conflict {
         deleted_side: Side,
         edited_fields: Vec<OccurrenceField>,
     },
+    /// [`Conflict::Field`] for a checklist. Checklists have no delete-vs-edit
+    /// conflict: sync restores the tombstoned side instead.
+    ChecklistField(ChecklistFieldConflict),
+    /// [`Conflict::Field`] for a checklist entry (no delete-vs-edit conflict
+    /// either: the edit wins).
+    ChecklistEntryField(ChecklistEntryFieldConflict),
 }
 
 #[derive(Debug, Clone, PartialEq)]

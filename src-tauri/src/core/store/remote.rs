@@ -8,18 +8,21 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value as Json;
 use uuid::Uuid;
 
+use super::checklists::{query_checklist, query_entry, write_checklist, write_entry};
 use super::{
     DATE_FORMAT, RecordType, STATE_LAST_HLC, STATE_SERVER_CURSOR, Store, StoreError, StoreResult,
     enqueue_outbox, get_state, parse_hlc, parse_hlc_col, parse_uuid, put_state, query_category,
     query_item, query_occurrence, write_category, write_item, write_occurrence,
 };
 use crate::core::domain::{
-    Category, CategoryField, ChecklistEntryField, ChecklistField, FieldRevs, Item, ItemField,
-    ItemFieldValue, ItemKind, OccurrenceField, OccurrenceState, TimeMode,
+    Category, CategoryField, Checklist, ChecklistEntry, ChecklistEntryField, ChecklistField,
+    FieldRevs, Item, ItemField, ItemFieldValue, ItemKind, OccurrenceField, OccurrenceState,
+    TimeMode,
 };
-use crate::core::hlc::Hlc;
+use crate::core::hlc::{Hlc, HlcClock};
 use crate::core::merge::{
-    CategoryFieldConflict, Conflict, FieldConflict, OccurrenceFieldConflict, Side,
+    CategoryFieldConflict, ChecklistEntryFieldConflict, ChecklistFieldConflict, Conflict,
+    FieldConflict, OccurrenceFieldConflict, Side,
 };
 
 /// One field value as held by the server.
@@ -103,6 +106,19 @@ impl Store {
     ///
     /// Afterwards, a pending local delete of a record whose other fields
     /// changed remotely opens a delete-vs-edit conflict that holds the delete.
+    ///
+    /// Checklists and their entries never open delete-vs-edit conflicts; the
+    /// tombstone loses instead, by writing `deleted = false` as a new local
+    /// edit (fresh revision, queued for push):
+    /// - an entry deleted remotely while it has pending local edits, or
+    ///   deleted locally (pending) while the remote edited it, is restored;
+    /// - a checklist deleted remotely while any of its entries has pending
+    ///   changes is restored;
+    /// - once the whole batch is applied, a tombstoned checklist holding a
+    ///   live entry that the batch created or edited is restored.
+    ///
+    /// A checklist deleted on one side while the other only edited the
+    /// checklist itself stays deleted.
     pub fn apply_remote(&mut self, values: &[RemoteFieldValue]) -> StoreResult<ApplyReport> {
         let now = Utc::now().timestamp_millis();
         let mut records: BTreeMap<(RecordType, Uuid), BTreeMap<String, &RemoteFieldValue>> =
@@ -124,9 +140,26 @@ impl Store {
 
         let mut report = ApplyReport::default();
         let tx = self.conn.transaction()?;
+        let mut local = LocalWrites {
+            clock: &mut self.clock,
+            now,
+        };
+        let mut changed_entries: Vec<Uuid> = Vec::new();
         for ((record_type, record_id), fields) in &records {
-            apply_record(&tx, *record_type, *record_id, fields, &mut report)?;
+            let applied_before = report.applied;
+            apply_record(
+                &tx,
+                &mut local,
+                *record_type,
+                *record_id,
+                fields,
+                &mut report,
+            )?;
+            if *record_type == RecordType::ChecklistEntry && report.applied > applied_before {
+                changed_entries.push(*record_id);
+            }
         }
+        restore_parents_of(&tx, &mut local, &changed_entries)?;
         if let Some(seq) = max_seq {
             let current = get_state(&tx, STATE_SERVER_CURSOR)?
                 .and_then(|c| c.parse::<i64>().ok())
@@ -292,12 +325,6 @@ fn field_names(record_type: RecordType) -> Vec<&'static str> {
     }
 }
 
-/// Checklist records are persisted locally but not applied from the server
-/// yet; this is the error every apply path reports for them.
-fn checklist_sync_unsupported(record_type: RecordType) -> StoreError {
-    StoreError::InvalidRemote(format!("{} sync not supported yet", record_type.as_str()))
-}
-
 fn deleted_json(record_type: RecordType, deleted: bool) -> Json {
     match record_type {
         RecordType::Item => {
@@ -380,9 +407,29 @@ fn load_record(
                 map.revs.insert(field.as_str().into(), rev.clone());
             }
         }
-        // Handled when checklist sync lands.
-        RecordType::Checklist | RecordType::ChecklistEntry => {
-            return Err(checklist_sync_unsupported(record_type));
+        RecordType::Checklist => {
+            let Some(list) = query_checklist(conn, id)? else {
+                return Ok(None);
+            };
+            for field in ChecklistField::ALL {
+                map.values
+                    .insert(field.as_str().into(), list.field_json(field));
+            }
+            for (field, rev) in list.revs.iter() {
+                map.revs.insert(field.as_str().into(), rev.clone());
+            }
+        }
+        RecordType::ChecklistEntry => {
+            let Some(entry) = query_entry(conn, id)? else {
+                return Ok(None);
+            };
+            for field in ChecklistEntryField::ALL {
+                map.values
+                    .insert(field.as_str().into(), entry.field_json(field));
+            }
+            for (field, rev) in entry.revs.iter() {
+                map.revs.insert(field.as_str().into(), rev.clone());
+            }
         }
     }
     Ok(Some(map))
@@ -447,9 +494,40 @@ fn save_record(
             }
             write_occurrence(conn, &occurrence)
         }
-        // Handled when checklist sync lands.
-        RecordType::Checklist | RecordType::ChecklistEntry => {
-            Err(checklist_sync_unsupported(record_type))
+        RecordType::Checklist => {
+            let decode = |field: ChecklistField| map.value(field.as_str()).cloned();
+            let mut list = Checklist {
+                id,
+                kind: serde_json::from_value(decode(ChecklistField::Kind)?)?,
+                name: serde_json::from_value(decode(ChecklistField::Name)?)?,
+                position: serde_json::from_value(decode(ChecklistField::Position)?)?,
+                deleted: serde_json::from_value(decode(ChecklistField::Deleted)?)?,
+                revs: FieldRevs::new(),
+            };
+            for field in ChecklistField::ALL {
+                if let Some(rev) = map.revs.get(field.as_str()) {
+                    list.revs.set(field, rev.clone());
+                }
+            }
+            write_checklist(conn, &list)
+        }
+        RecordType::ChecklistEntry => {
+            let decode = |field: ChecklistEntryField| map.value(field.as_str()).cloned();
+            let mut entry = ChecklistEntry {
+                id,
+                checklist_id: serde_json::from_value(decode(ChecklistEntryField::ChecklistId)?)?,
+                text: serde_json::from_value(decode(ChecklistEntryField::Text)?)?,
+                done: serde_json::from_value(decode(ChecklistEntryField::Done)?)?,
+                position: serde_json::from_value(decode(ChecklistEntryField::Position)?)?,
+                deleted: serde_json::from_value(decode(ChecklistEntryField::Deleted)?)?,
+                revs: FieldRevs::new(),
+            };
+            for field in ChecklistEntryField::ALL {
+                if let Some(rev) = map.revs.get(field.as_str()) {
+                    entry.revs.set(field, rev.clone());
+                }
+            }
+            write_entry(conn, &entry)
         }
     }
 }
@@ -549,19 +627,27 @@ fn field_conflict(
             local_value: local.clone(),
             remote_value: remote.clone(),
         }),
-        // Handled when checklist sync lands.
-        RecordType::Checklist | RecordType::ChecklistEntry => {
-            return Err(checklist_sync_unsupported(record_type));
-        }
+        RecordType::Checklist => Conflict::ChecklistField(ChecklistFieldConflict {
+            field: ChecklistField::parse(field).ok_or_else(unknown)?,
+            local_value: local.clone(),
+            remote_value: remote.clone(),
+        }),
+        RecordType::ChecklistEntry => Conflict::ChecklistEntryField(ChecklistEntryFieldConflict {
+            field: ChecklistEntryField::parse(field).ok_or_else(unknown)?,
+            local_value: local.clone(),
+            remote_value: remote.clone(),
+        }),
     })
 }
 
+/// The delete-vs-edit conflict for `record_type`, or `None` for checklists
+/// and entries, which never conflict on a delete (see [`apply_record`]).
 fn delete_conflict(
     record_type: RecordType,
     deleted_side: Side,
     edited: &[String],
-) -> StoreResult<Conflict> {
-    Ok(match record_type {
+) -> Option<Conflict> {
+    Some(match record_type {
         RecordType::Item => Conflict::DeleteVsEdit {
             deleted_side,
             edited_fields: edited.iter().filter_map(|f| ItemField::parse(f)).collect(),
@@ -580,10 +666,7 @@ fn delete_conflict(
                 .filter_map(|f| OccurrenceField::parse(f))
                 .collect(),
         },
-        // Handled when checklist sync lands.
-        RecordType::Checklist | RecordType::ChecklistEntry => {
-            return Err(checklist_sync_unsupported(record_type));
-        }
+        RecordType::Checklist | RecordType::ChecklistEntry => return None,
     })
 }
 
@@ -619,8 +702,74 @@ fn upsert_conflict(
     Ok(())
 }
 
+/// Clock access for the local writes sync makes while applying a batch
+/// (restoring a tombstoned checklist or entry).
+struct LocalWrites<'a> {
+    clock: &'a mut HlcClock,
+    now: i64,
+}
+
+impl LocalWrites<'_> {
+    /// Sets `deleted = false` on `record` with a fresh revision (newer than
+    /// every remote revision received) and queues it for push. The caller
+    /// saves `record`.
+    fn restore(
+        &mut self,
+        tx: &Connection,
+        record_type: RecordType,
+        id: Uuid,
+        record: &mut FieldMap,
+    ) -> StoreResult<()> {
+        let rev = self.clock.tick(self.now);
+        let value = deleted_json(record_type, false);
+        record.values.insert(DELETED.into(), value.clone());
+        record.revs.insert(DELETED.into(), rev.clone());
+        enqueue_outbox(tx, record_type, id, DELETED, &rev, &value.to_string())?;
+        Ok(())
+    }
+}
+
+/// Whether any entry of checklist `id` has pending outbox rows.
+fn entries_pending(tx: &Connection, id: Uuid) -> StoreResult<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM outbox o
+                        JOIN checklist_entries e ON e.id = o.record_id
+                        WHERE e.checklist_id = ?1)",
+        [id.to_string()],
+        |r| r.get(0),
+    )?)
+}
+
+/// Restores every tombstoned checklist that holds one of `entries` while
+/// that entry is live.
+fn restore_parents_of(
+    tx: &Connection,
+    local: &mut LocalWrites<'_>,
+    entries: &[Uuid],
+) -> StoreResult<()> {
+    for &entry_id in entries {
+        let Some(entry) = query_entry(tx, entry_id)? else {
+            continue;
+        };
+        if entry.deleted {
+            continue;
+        }
+        let parent = entry.checklist_id;
+        let Some(mut list) = load_record(tx, RecordType::Checklist, parent)? else {
+            continue;
+        };
+        if list.value(DELETED)? != &deleted_json(RecordType::Checklist, true) {
+            continue;
+        }
+        local.restore(tx, RecordType::Checklist, parent, &mut list)?;
+        save_record(tx, RecordType::Checklist, parent, &list)?;
+    }
+    Ok(())
+}
+
 fn apply_record(
     tx: &Connection,
+    local: &mut LocalWrites<'_>,
     record_type: RecordType,
     id: Uuid,
     remote: &BTreeMap<String, &RemoteFieldValue>,
@@ -698,16 +847,27 @@ fn apply_record(
             upsert_conflict(tx, record_type, id, field, &detail, &r.value, Some(&r.rev))?;
             continue;
         }
-        if field == DELETED
-            && r.value == deleted_json(record_type, true)
-            && local_value != r.value
-            && !locally_edited.is_empty()
+        if field == DELETED && r.value == deleted_json(record_type, true) && local_value != r.value
         {
-            // Rule 4.
-            let detail = delete_conflict(record_type, Side::Remote, &locally_edited)?;
-            upsert_conflict(tx, record_type, id, field, &detail, &r.value, Some(&r.rev))?;
-            report.conflicts += 1;
-            continue;
+            // Rule 4. Checklists and entries restore themselves instead of
+            // conflicting: the restore is based on the remote revision.
+            let restore = match record_type {
+                RecordType::ChecklistEntry => !locally_edited.is_empty(),
+                RecordType::Checklist => entries_pending(tx, id)?,
+                _ => false,
+            };
+            if restore {
+                base.insert(field.into(), r.rev.clone());
+                local.restore(tx, record_type, id, &mut record)?;
+                continue;
+            }
+            if !locally_edited.is_empty()
+                && let Some(detail) = delete_conflict(record_type, Side::Remote, &locally_edited)
+            {
+                upsert_conflict(tx, record_type, id, field, &detail, &r.value, Some(&r.rev))?;
+                report.conflicts += 1;
+                continue;
+            }
         }
         // Rule 5.
         record.values.insert(field.into(), r.value.clone());
@@ -725,17 +885,21 @@ fn apply_record(
         && !remote_edited.is_empty()
         && !open_conflicts(tx, id)?.contains_key(DELETED)
     {
-        let detail = delete_conflict(record_type, Side::Local, &remote_edited)?;
-        upsert_conflict(
-            tx,
-            record_type,
-            id,
-            DELETED,
-            &detail,
-            &deleted_json(record_type, false),
-            base.get(DELETED),
-        )?;
-        report.conflicts += 1;
+        if record_type == RecordType::ChecklistEntry {
+            // The remote edit wins over the pending local delete.
+            local.restore(tx, record_type, id, &mut record)?;
+        } else if let Some(detail) = delete_conflict(record_type, Side::Local, &remote_edited) {
+            upsert_conflict(
+                tx,
+                record_type,
+                id,
+                DELETED,
+                &detail,
+                &deleted_json(record_type, false),
+                base.get(DELETED),
+            )?;
+            report.conflicts += 1;
+        }
     }
 
     if record != original {
@@ -820,7 +984,8 @@ fn parse_record_type(s: &str) -> StoreResult<RecordType> {
 mod tests {
     use super::*;
     use crate::core::domain::{
-        Category, CategoryField, Item, ItemField, ItemFieldValue, ItemKind, TimeMode,
+        Category, CategoryField, Checklist, ChecklistEntry, ChecklistEntryField, ChecklistField,
+        ChecklistKind, Item, ItemField, ItemFieldValue, ItemKind, TimeMode,
     };
     use crate::core::merge::{Conflict, FieldConflict, Side};
     use chrono::{TimeZone, Utc};
@@ -1301,6 +1466,154 @@ mod tests {
             .resolve_conflict(conflicts[0].id, ConflictChoice::Remote)
             .unwrap();
         assert_eq!(store.get_category(cat.id).unwrap().unwrap().name, "Remote");
+    }
+
+    fn ack_all(store: &mut Store) {
+        let ids: Vec<i64> = store
+            .outbox_batch(100)
+            .unwrap()
+            .iter()
+            .map(|e| e.id)
+            .collect();
+        store.ack_outbox(&ids).unwrap();
+    }
+
+    /// A store holding a fully synced shopping list.
+    fn synced_list() -> (Store, Checklist) {
+        let mut store = Store::open_in_memory().unwrap();
+        let list = store
+            .create_checklist(&Checklist::new(ChecklistKind::Shop, "Groceries", "a0").unwrap())
+            .unwrap();
+        ack_all(&mut store);
+        (store, list)
+    }
+
+    fn list_deleted(id: Uuid, rev: Hlc, seq: i64) -> RemoteFieldValue {
+        RemoteFieldValue {
+            record_type: RecordType::Checklist,
+            record_id: id,
+            field: DELETED.into(),
+            value: json!(true),
+            rev,
+            server_seq: seq,
+        }
+    }
+
+    fn entry_fields(entry: &ChecklistEntry, rev: Hlc, first_seq: i64) -> Vec<RemoteFieldValue> {
+        ChecklistEntryField::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(i, f)| RemoteFieldValue {
+                record_type: RecordType::ChecklistEntry,
+                record_id: entry.id,
+                field: f.as_str().into(),
+                value: entry.field_json(f),
+                rev: rev.clone(),
+                server_seq: first_seq + i as i64,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn remote_list_delete_without_pending_entries_applies() {
+        let (mut store, list) = synced_list();
+        store
+            .apply_remote(&[list_deleted(list.id, remote_rev(1), 10)])
+            .unwrap();
+
+        assert!(store.get_checklist(list.id).unwrap().unwrap().deleted);
+        assert_eq!(store.pending_outbox_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn remote_list_delete_wins_over_a_local_rename() {
+        let (mut store, list) = synced_list();
+        let mut renamed = list.clone();
+        renamed.name = "Market".into();
+        store.update_checklist(&renamed).unwrap();
+
+        store
+            .apply_remote(&[list_deleted(list.id, remote_rev(1), 10)])
+            .unwrap();
+
+        let loaded = store.get_checklist(list.id).unwrap().unwrap();
+        assert!(loaded.deleted);
+        assert_eq!(loaded.name, "Market");
+        assert!(store.list_conflicts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn new_entry_and_list_delete_in_one_batch_restore_the_list() {
+        let (mut store, list) = synced_list();
+        let entry = ChecklistEntry::new(list.id, "bread", "a0").unwrap();
+        let mut batch = entry_fields(&entry, remote_rev(2), 20);
+        batch.push(list_deleted(list.id, remote_rev(1), 10));
+
+        let report = store.apply_remote(&batch).unwrap();
+
+        assert_eq!(report.conflicts, 0);
+        let loaded = store.get_checklist(list.id).unwrap().unwrap();
+        assert!(!loaded.deleted);
+        assert!(loaded.revs.get(ChecklistField::Deleted).unwrap() > &remote_rev(2));
+        assert_eq!(store.list_entries(list.id).unwrap().len(), 1);
+        let push = store.push_batch(10).unwrap();
+        assert_eq!(push.len(), 1);
+        assert_eq!(push[0].field, DELETED);
+        assert_eq!(push[0].value, json!(false));
+        assert_eq!(push[0].base_rev, Some(remote_rev(1)));
+    }
+
+    #[test]
+    fn remote_entry_edit_in_a_deleted_list_restores_the_list() {
+        let (mut store, list) = synced_list();
+        let entry = store
+            .create_entry(&ChecklistEntry::new(list.id, "bread", "a0").unwrap())
+            .unwrap();
+        ack_all(&mut store);
+        store
+            .apply_remote(&[list_deleted(list.id, remote_rev(1), 10)])
+            .unwrap();
+        assert!(store.get_checklist(list.id).unwrap().unwrap().deleted);
+
+        store
+            .apply_remote(&[RemoteFieldValue {
+                record_type: RecordType::ChecklistEntry,
+                record_id: entry.id,
+                field: ChecklistEntryField::Done.as_str().into(),
+                value: json!(true),
+                rev: remote_rev(2),
+                server_seq: 11,
+            }])
+            .unwrap();
+
+        assert!(!store.get_checklist(list.id).unwrap().unwrap().deleted);
+        assert_eq!(
+            store.push_batch(10).unwrap()[0].base_rev,
+            Some(remote_rev(1))
+        );
+    }
+
+    #[test]
+    fn deleted_entry_in_a_batch_keeps_the_list_deleted() {
+        // Only live entries pull their list back.
+        let (mut store, list) = synced_list();
+        let entry = ChecklistEntry::new(list.id, "bread", "a0").unwrap();
+        let mut batch = entry_fields(&entry, remote_rev(2), 20);
+        batch.retain(|v| v.field != DELETED);
+        batch.push(RemoteFieldValue {
+            record_type: RecordType::ChecklistEntry,
+            record_id: entry.id,
+            field: DELETED.into(),
+            value: json!(true),
+            rev: remote_rev(2),
+            server_seq: 30,
+        });
+        batch.push(list_deleted(list.id, remote_rev(1), 10));
+
+        store.apply_remote(&batch).unwrap();
+
+        assert!(store.get_checklist(list.id).unwrap().unwrap().deleted);
+        assert_eq!(store.pending_outbox_count().unwrap(), 0);
     }
 
     #[test]
