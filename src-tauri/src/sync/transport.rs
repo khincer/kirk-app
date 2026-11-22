@@ -43,6 +43,9 @@ pub struct PushOutcome {
 pub struct PulledBatch {
     pub values: Vec<RemoteFieldValue>,
     pub max_seq: Option<i64>,
+    /// How many rows the server returned, before unknown ones were dropped.
+    /// A count below the requested limit means the server is caught up.
+    pub raw_count: usize,
 }
 
 pub trait SyncTransport {

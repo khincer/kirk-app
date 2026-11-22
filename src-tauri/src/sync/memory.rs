@@ -133,6 +133,7 @@ impl SyncTransport for MemoryTransport {
         rows.truncate(limit);
         Ok(PulledBatch {
             max_seq: rows.last().map(|r| r.server_seq),
+            raw_count: rows.len(),
             values: rows,
         })
     }

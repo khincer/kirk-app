@@ -247,7 +247,10 @@ impl SyncTransport for SupabaseTransport {
 /// client may sync types this build does not know) but still advance
 /// `max_seq`.
 fn into_batch(rows: Vec<WireRow>) -> SyncResult<PulledBatch> {
-    let mut batch = PulledBatch::default();
+    let mut batch = PulledBatch {
+        raw_count: rows.len(),
+        ..PulledBatch::default()
+    };
     for row in rows {
         batch.max_seq = batch.max_seq.max(Some(row.server_seq));
         let Some(record_type) = RecordType::parse(&row.record_type) else {

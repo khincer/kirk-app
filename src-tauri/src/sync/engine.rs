@@ -156,6 +156,9 @@ impl SyncEngine {
             })?;
             report.pulled += batch.values.len();
             report.conflicts += applied.conflicts;
+            if batch.raw_count < page_size {
+                return Ok(());
+            }
         }
     }
 }
@@ -544,7 +547,7 @@ mod tests {
     }
 
     #[test]
-    fn pull_follows_pages_until_an_empty_one() {
+    fn pull_follows_pages_until_a_short_page() {
         let server = MemoryTransport::new();
         let mut a = Store::open_in_memory().unwrap();
         let item = a.create_item(&new_item("Paged")).unwrap();
@@ -560,7 +563,7 @@ mod tests {
         assert_eq!(report.pulled, ItemField::ALL.len());
         assert_eq!(
             server.pull_calls().into_iter().skip(1).collect::<Vec<_>>(),
-            vec![(0, 3), (3, 3), (6, 3), (9, 3), (10, 3)]
+            vec![(0, 3), (3, 3), (6, 3), (9, 3)]
         );
         assert_eq!(b.get_item(item.id).unwrap().unwrap().title, "Paged");
     }
@@ -581,6 +584,7 @@ mod tests {
                 Ok(PulledBatch {
                     values: Vec::new(),
                     max_seq: (cursor < 9).then_some(9),
+                    raw_count: usize::from(cursor < 9),
                 })
             }
         }
