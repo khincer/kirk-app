@@ -326,17 +326,19 @@ pub fn reorder_checklist(
     checklist_dto(store, &list)
 }
 
-/// The Needs list, created (or restored from a tombstone) on demand.
-pub fn get_needs_list(store: &mut Store) -> CommandResult<ChecklistDto> {
-    seed_needs_list(store)?;
+/// The Needs list, created (or restored from a tombstone) on demand, and
+/// whether that wrote anything.
+pub fn get_needs_list(store: &mut Store) -> CommandResult<(ChecklistDto, bool)> {
+    let mut wrote = seed_needs_list(store)?;
     let mut list = store
         .get_checklist(NEEDS_LIST_ID)?
         .ok_or_else(|| CommandError::not_found("the Needs list is missing"))?;
     if list.deleted {
         list.deleted = false;
         list = store.update_checklist(&list)?;
+        wrote = true;
     }
-    checklist_dto(store, &list)
+    Ok((checklist_dto(store, &list)?, wrote))
 }
 
 pub fn list_checklist_entries(
@@ -651,13 +653,13 @@ fn describe_conflict(
         }
         Conflict::ChecklistField(c) => (
             checklist_field_label(c.field).into(),
-            json_text(&c.local_value),
-            json_text(&c.remote_value),
+            checklist_value_text(c.field, &c.local_value),
+            checklist_value_text(c.field, &c.remote_value),
         ),
         Conflict::ChecklistEntryField(c) => (
             checklist_entry_field_label(c.field).into(),
-            json_text(&c.local_value),
-            json_text(&c.remote_value),
+            checklist_entry_value_text(c.field, &c.local_value),
+            checklist_entry_value_text(c.field, &c.remote_value),
         ),
     })
 }
@@ -687,6 +689,30 @@ fn checklist_entry_field_label(field: ChecklistEntryField) -> &'static str {
         ChecklistEntryField::Done => "Done",
         ChecklistEntryField::Position => "Order",
         ChecklistEntryField::Deleted => "Deleted",
+    }
+}
+
+fn checklist_value_text(field: ChecklistField, value: &serde_json::Value) -> String {
+    match field {
+        ChecklistField::Deleted => flag_text(value, "Deleted", "Not deleted"),
+        _ => json_text(value),
+    }
+}
+
+fn checklist_entry_value_text(field: ChecklistEntryField, value: &serde_json::Value) -> String {
+    match field {
+        ChecklistEntryField::Deleted => flag_text(value, "Deleted", "Not deleted"),
+        ChecklistEntryField::Done => flag_text(value, "Done", "Not done"),
+        _ => json_text(value),
+    }
+}
+
+/// A boolean in words; anything else as plain JSON text.
+fn flag_text(value: &serde_json::Value, yes: &str, no: &str) -> String {
+    match value {
+        serde_json::Value::Bool(true) => yes.into(),
+        serde_json::Value::Bool(false) => no.into(),
+        _ => json_text(value),
     }
 }
 

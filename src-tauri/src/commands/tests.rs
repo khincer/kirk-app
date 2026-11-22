@@ -890,7 +890,7 @@ fn checklist_commands_crud() {
 #[test]
 fn rename_and_delete_needs_list_are_rejected() {
     let mut store = store();
-    let needs = service::get_needs_list(&mut store).unwrap();
+    let (needs, _) = service::get_needs_list(&mut store).unwrap();
     assert_eq!(needs.kind, ChecklistKindDto::Needs);
     assert_eq!(needs.id, NEEDS_LIST_ID.to_string());
     let id = needs.id;
@@ -923,7 +923,7 @@ fn get_needs_list_restores_a_tombstoned_list() {
     let mut store = store();
     service::get_needs_list(&mut store).unwrap();
     store.soft_delete_checklist(NEEDS_LIST_ID).unwrap();
-    let needs = service::get_needs_list(&mut store).unwrap();
+    let (needs, _) = service::get_needs_list(&mut store).unwrap();
     assert_eq!(needs.id, NEEDS_LIST_ID.to_string());
     assert!(!store.get_checklist(NEEDS_LIST_ID).unwrap().unwrap().deleted);
 }
@@ -1173,4 +1173,89 @@ fn conflict_title_uses_list_name_and_needs_title() {
             .iter()
             .all(|c| serde_json::to_value(c).unwrap()["recordType"] == json!("checklist"))
     );
+}
+
+#[test]
+fn checklist_conflict_values_are_readable() {
+    let mut store = store();
+    let list = new_list(&mut store, "Groceries");
+    let other = new_list(&mut store, "Hardware");
+    let milk = add_entry(&mut store, &list.id, "milk");
+    let eggs = add_entry(&mut store, &list.id, "eggs");
+    ack_all(&mut store);
+    service::set_checklist_entry_done(&mut store, &milk.id, true).unwrap();
+    service::delete_checklist_entry(&mut store, &eggs.id).unwrap();
+    service::delete_checklist(&mut store, &other.id).unwrap();
+    let id = |s: &str| uuid::Uuid::parse_str(s).unwrap();
+    let remote = |record_type, record_id, field: &str, n: i64| RemoteFieldValue {
+        record_type,
+        record_id,
+        field: field.into(),
+        value: json!(false),
+        rev: remote_rev(n),
+        server_seq: n,
+    };
+    store
+        .apply_remote(&[
+            remote(RecordType::ChecklistEntry, id(&milk.id), "done", 1),
+            remote(RecordType::ChecklistEntry, id(&eggs.id), "deleted", 2),
+            remote(RecordType::Checklist, id(&other.id), "deleted", 3),
+        ])
+        .unwrap();
+
+    let mut values: Vec<(String, String, String)> = service::list_conflicts(&store)
+        .unwrap()
+        .into_iter()
+        .map(|c| (c.field_label, c.local_value, c.remote_value))
+        .collect();
+    values.sort();
+    let row = |label: &str, local: &str, remote: &str| (label.into(), local.into(), remote.into());
+    assert_eq!(
+        values,
+        [
+            row("Deleted", "Deleted", "Not deleted"),
+            row("Deleted", "Deleted", "Not deleted"),
+            row("Done", "Done", "Not done"),
+        ]
+    );
+}
+
+/// Counts wake-ups: the reminder hook `AppState::mutate` calls after writes.
+#[derive(Default)]
+struct CountingReminders(std::sync::atomic::AtomicUsize);
+
+impl crate::notify::Reminders for CountingReminders {
+    fn wake(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn status(&self) -> crate::notify::NotificationStatus {
+        crate::notify::NotificationStatus::paused()
+    }
+}
+
+/// Opening the Needs page reads; only seeding or restoring the list writes
+/// and runs the local-edit hooks (sync, reminders).
+#[test]
+fn get_needs_list_runs_edit_hooks_only_when_it_writes() {
+    let store = std::sync::Arc::new(std::sync::Mutex::new(store()));
+    let reminders = std::sync::Arc::new(CountingReminders::default());
+    let state = super::AppState::new(store.clone(), None).with_reminders(reminders.clone());
+    let wakes = || reminders.0.load(std::sync::atomic::Ordering::SeqCst);
+
+    state.needs_list().unwrap();
+    assert_eq!(wakes(), 1, "seeding writes");
+    state.needs_list().unwrap();
+    assert_eq!(wakes(), 1, "a plain read");
+
+    store
+        .lock()
+        .unwrap()
+        .soft_delete_checklist(NEEDS_LIST_ID)
+        .unwrap();
+    let needs = state.needs_list().unwrap();
+    assert_eq!(needs.id, NEEDS_LIST_ID.to_string());
+    assert_eq!(wakes(), 2, "restoring writes");
+    state.needs_list().unwrap();
+    assert_eq!(wakes(), 2);
 }

@@ -72,13 +72,27 @@ impl AppState {
     /// lets the reminder scheduler recompute what is due.
     fn mutate<T>(&self, f: impl FnOnce(&mut Store) -> CommandResult<T>) -> CommandResult<T> {
         let result = f(&mut *self.lock()?)?;
+        self.after_local_edit();
+        Ok(result)
+    }
+
+    fn after_local_edit(&self) {
         if let Some(sync) = &self.sync {
             sync.local_edit();
         }
         if let Some(notify) = &self.notify {
             notify.wake();
         }
-        Ok(result)
+    }
+
+    /// The Needs list. Usually a plain read; the edit hooks run only when
+    /// the list had to be seeded or restored.
+    fn needs_list(&self) -> CommandResult<ChecklistDto> {
+        let (list, wrote) = service::get_needs_list(&mut *self.lock()?)?;
+        if wrote {
+            self.after_local_edit();
+        }
+        Ok(list)
     }
 }
 
@@ -231,7 +245,7 @@ pub fn reorder_checklist(
 
 #[tauri::command]
 pub fn get_needs_list(state: State<'_, AppState>) -> CommandResult<ChecklistDto> {
-    state.mutate(service::get_needs_list)
+    state.needs_list()
 }
 
 #[tauri::command]

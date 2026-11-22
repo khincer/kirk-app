@@ -141,7 +141,25 @@ describe("Shopping and Needs pages", () => {
 
     await openEdit(user, "Eggs");
     await user.type(screen.getByLabelText("Text for Eggs"), "xyz{Escape}");
+    expect(screen.queryByLabelText("Text for Eggs")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: 'Edit "Eggs"' })).toBeInTheDocument();
     expect(rowTexts()).toEqual(["Milk", "Eggs", "Rice"]);
+  });
+
+  it("edit mode starts from the latest text", async () => {
+    const { api, user } = await setup("#/shopping");
+    await threeEntries(user);
+    await openEdit(user, "Eggs");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    // Another device renames the entry; a later refresh shows it.
+    const pantry = (await api.listChecklists()).find((l) => l.name === "Pantry")!;
+    const eggs = (await api.listEntries(pantry.id)).find((e) => e.text === "Eggs")!;
+    await api.updateEntryText(eggs.id, "Brown eggs");
+    await addEntry(user, "Bread");
+
+    await openEdit(user, "Brown eggs");
+    expect(screen.getByLabelText("Text for Brown eggs")).toHaveValue("Brown eggs");
   });
 
   it("move an entry down and up", async () => {

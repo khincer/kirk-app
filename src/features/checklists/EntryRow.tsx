@@ -28,10 +28,20 @@ export function EntryRow({
 }: Props) {
   const [text, setText] = useState(entry.text);
   const [error, setError] = useState<string | null>(null);
+  const [wasEditing, setWasEditing] = useState(editing);
   const baseId = useId();
 
+  // Each time edit mode opens, start from the current text: it may have
+  // changed (e.g. synced from another device) since the row mounted.
+  if (editing !== wasEditing) {
+    setWasEditing(editing);
+    if (editing) {
+      setText(entry.text);
+      setError(null);
+    }
+  }
+
   function close() {
-    setText(entry.text);
     setError(null);
     onClose();
   }
