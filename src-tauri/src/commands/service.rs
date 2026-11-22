@@ -11,16 +11,19 @@ use chrono_tz::Tz;
 use uuid::Uuid;
 
 use super::dto::*;
-use super::error::{CommandError, CommandResult};
+use super::error::{CommandError, CommandResult, ErrorCode};
+use super::seed::seed_needs_list;
 use crate::core::domain::{
-    Category, CategoryField, FieldRevs, Item, ItemField, ItemFieldValue, ItemKind, OccurrenceField,
-    TimeMode,
+    Category, CategoryField, Checklist, ChecklistEntry, ChecklistEntryField, ChecklistField,
+    ChecklistKind, FieldRevs, Item, ItemField, ItemFieldValue, ItemKind, NEEDS_LIST_ID,
+    OccurrenceField, TimeMode,
 };
 use crate::core::merge::{Conflict, Side};
+use crate::core::position::between;
 use crate::core::recurrence::{
     Frequency, Recurrence, Weekday, next_occurrence, next_pending_occurrence, occurrence_date,
 };
-use crate::core::store::{ConflictChoice, RecordType, Store};
+use crate::core::store::{ConflictChoice, RecordType, Store, StoreError};
 
 /// Upper bound for occurrence previews.
 const MAX_PREVIEW: usize = 20;
@@ -263,6 +266,256 @@ pub fn delete_category(store: &mut Store, id: &str) -> CommandResult<()> {
     Ok(())
 }
 
+// ----- checklists -----
+
+const NEEDS_LIST_LOCKED: &str = "the Needs list cannot be renamed, deleted or reordered";
+
+/// Shopping lists by position; the Needs list has its own command.
+pub fn list_checklists(store: &Store) -> CommandResult<Vec<ChecklistDto>> {
+    shop_lists(store)?
+        .iter()
+        .map(|list| checklist_dto(store, list))
+        .collect()
+}
+
+pub fn create_checklist(store: &mut Store, input: &ChecklistInput) -> CommandResult<ChecklistDto> {
+    let last = shop_lists(store)?.pop();
+    let position = between(last.as_ref().map(|l| l.position.as_str()), None);
+    let list = Checklist::new(ChecklistKind::Shop, input.name.trim(), position)
+        .map_err(StoreError::from)?;
+    let list = store.create_checklist(&list)?;
+    checklist_dto(store, &list)
+}
+
+pub fn rename_checklist(
+    store: &mut Store,
+    id: &str,
+    input: &ChecklistInput,
+) -> CommandResult<ChecklistDto> {
+    let mut list = editable_checklist(store, parse_id(id)?)?;
+    list.name = input.name.trim().to_owned();
+    let list = store.update_checklist(&list)?;
+    checklist_dto(store, &list)
+}
+
+/// Tombstones the list. Its entries stay as they are: they are only
+/// reachable through the list.
+pub fn delete_checklist(store: &mut Store, id: &str) -> CommandResult<()> {
+    let list = editable_checklist(store, parse_id(id)?)?;
+    store.soft_delete_checklist(list.id)?;
+    Ok(())
+}
+
+/// Moves the list right after `after_id`, or to the top when `None`.
+pub fn reorder_checklist(
+    store: &mut Store,
+    id: &str,
+    after_id: Option<&str>,
+) -> CommandResult<ChecklistDto> {
+    let mut list = editable_checklist(store, parse_id(id)?)?;
+    let others: Vec<Checklist> = shop_lists(store)?
+        .into_iter()
+        .filter(|l| l.id != list.id)
+        .collect();
+    let positions: Vec<&str> = others.iter().map(|l| l.position.as_str()).collect();
+    let target = drop_target(&others, after_id, list.id, |l| l.id, "checklist")?;
+    if let Some(position) = position_for(&positions, &target) {
+        list.position = position;
+    }
+    let list = store.update_checklist(&list)?;
+    checklist_dto(store, &list)
+}
+
+/// The Needs list, created (or restored from a tombstone) on demand.
+pub fn get_needs_list(store: &mut Store) -> CommandResult<ChecklistDto> {
+    seed_needs_list(store)?;
+    let mut list = store
+        .get_checklist(NEEDS_LIST_ID)?
+        .ok_or_else(|| CommandError::not_found("the Needs list is missing"))?;
+    if list.deleted {
+        list.deleted = false;
+        list = store.update_checklist(&list)?;
+    }
+    checklist_dto(store, &list)
+}
+
+pub fn list_checklist_entries(
+    store: &Store,
+    checklist_id: &str,
+) -> CommandResult<Vec<ChecklistEntryDto>> {
+    let list = live_checklist(store, parse_id(checklist_id)?)?;
+    Ok(store.list_entries(list.id)?.iter().map(entry_dto).collect())
+}
+
+pub fn create_checklist_entry(
+    store: &mut Store,
+    checklist_id: &str,
+    text: &str,
+) -> CommandResult<ChecklistEntryDto> {
+    let list = live_checklist(store, parse_id(checklist_id)?)?;
+    let last = store.list_entries(list.id)?.pop();
+    let position = between(last.as_ref().map(|e| e.position.as_str()), None);
+    let entry = ChecklistEntry::new(list.id, text.trim(), position).map_err(StoreError::from)?;
+    Ok(entry_dto(&store.create_entry(&entry)?))
+}
+
+pub fn update_checklist_entry_text(
+    store: &mut Store,
+    id: &str,
+    text: &str,
+) -> CommandResult<ChecklistEntryDto> {
+    let mut entry = live_entry(store, parse_id(id)?)?;
+    entry.text = text.trim().to_owned();
+    Ok(entry_dto(&store.update_entry(&entry)?))
+}
+
+pub fn set_checklist_entry_done(
+    store: &mut Store,
+    id: &str,
+    done: bool,
+) -> CommandResult<ChecklistEntryDto> {
+    let mut entry = live_entry(store, parse_id(id)?)?;
+    entry.done = done;
+    Ok(entry_dto(&store.update_entry(&entry)?))
+}
+
+/// Moves the entry right after `after_id` within its list, or to the top
+/// when `None`.
+pub fn reorder_checklist_entry(
+    store: &mut Store,
+    id: &str,
+    after_id: Option<&str>,
+) -> CommandResult<ChecklistEntryDto> {
+    let mut entry = live_entry(store, parse_id(id)?)?;
+    let others: Vec<ChecklistEntry> = store
+        .list_entries(entry.checklist_id)?
+        .into_iter()
+        .filter(|e| e.id != entry.id)
+        .collect();
+    let positions: Vec<&str> = others.iter().map(|e| e.position.as_str()).collect();
+    let target = drop_target(&others, after_id, entry.id, |e| e.id, "entry")?;
+    if let Some(position) = position_for(&positions, &target) {
+        entry.position = position;
+    }
+    Ok(entry_dto(&store.update_entry(&entry)?))
+}
+
+pub fn delete_checklist_entry(store: &mut Store, id: &str) -> CommandResult<()> {
+    let entry = live_entry(store, parse_id(id)?)?;
+    store.soft_delete_entry(entry.id)?;
+    Ok(())
+}
+
+/// Tombstones every done entry of the list; returns how many.
+pub fn clear_done_checklist_entries(store: &mut Store, checklist_id: &str) -> CommandResult<u32> {
+    let list = live_checklist(store, parse_id(checklist_id)?)?;
+    let cleared = store.soft_delete_done_entries(list.id)?;
+    Ok(u32::try_from(cleared).unwrap_or(u32::MAX))
+}
+
+fn shop_lists(store: &Store) -> CommandResult<Vec<Checklist>> {
+    Ok(store
+        .list_checklists()?
+        .into_iter()
+        .filter(|l| l.kind == ChecklistKind::Shop)
+        .collect())
+}
+
+fn live_checklist(store: &Store, id: Uuid) -> CommandResult<Checklist> {
+    store
+        .get_checklist(id)?
+        .filter(|l| !l.deleted)
+        .ok_or_else(|| CommandError::not_found(format!("list not found: {id}")))
+}
+
+/// A live shopping list; the Needs list is rejected as a validation error.
+fn editable_checklist(store: &Store, id: Uuid) -> CommandResult<Checklist> {
+    if id == NEEDS_LIST_ID {
+        return Err(CommandError::new(ErrorCode::Validation, NEEDS_LIST_LOCKED));
+    }
+    live_checklist(store, id)
+}
+
+/// A live entry of a live list: an entry whose list is deleted is not found.
+fn live_entry(store: &Store, id: Uuid) -> CommandResult<ChecklistEntry> {
+    let entry = store
+        .get_entry(id)?
+        .filter(|e| !e.deleted)
+        .ok_or_else(|| CommandError::not_found(format!("entry not found: {id}")))?;
+    live_checklist(store, entry.checklist_id)
+        .map_err(|_| CommandError::not_found(format!("entry not found: {id}")))?;
+    Ok(entry)
+}
+
+/// Where a reordered record lands among its siblings.
+enum Drop {
+    /// Dropped after itself: nothing moves.
+    Stay,
+    Top,
+    /// After the sibling at this index.
+    After(usize),
+}
+
+/// Resolves `after_id` against `others` (the siblings without the moved
+/// record).
+fn drop_target<T>(
+    others: &[T],
+    after_id: Option<&str>,
+    moved: Uuid,
+    id_of: impl Fn(&T) -> Uuid,
+    what: &str,
+) -> CommandResult<Drop> {
+    let Some(after_id) = after_id else {
+        return Ok(Drop::Top);
+    };
+    let after = parse_id(after_id)?;
+    if after == moved {
+        return Ok(Drop::Stay);
+    }
+    others
+        .iter()
+        .position(|o| id_of(o) == after)
+        .map(Drop::After)
+        .ok_or_else(|| CommandError::not_found(format!("{what} not found: {after}")))
+}
+
+/// The sort key for `target`, or `None` when the record stays.
+fn position_for(others: &[&str], target: &Drop) -> Option<String> {
+    match target {
+        Drop::Stay => None,
+        Drop::Top => Some(between(None, others.first().copied())),
+        Drop::After(i) => Some(between(Some(others[*i]), others.get(i + 1).copied())),
+    }
+}
+
+fn checklist_dto(store: &Store, list: &Checklist) -> CommandResult<ChecklistDto> {
+    let open = store
+        .list_entries(list.id)?
+        .iter()
+        .filter(|e| !e.done)
+        .count();
+    Ok(ChecklistDto {
+        id: list.id.to_string(),
+        kind: match list.kind {
+            ChecklistKind::Shop => ChecklistKindDto::Shop,
+            ChecklistKind::Needs => ChecklistKindDto::Needs,
+        },
+        name: list.name.clone(),
+        position: list.position.clone(),
+        open_count: u32::try_from(open).unwrap_or(u32::MAX),
+    })
+}
+
+fn entry_dto(entry: &ChecklistEntry) -> ChecklistEntryDto {
+    ChecklistEntryDto {
+        id: entry.id.to_string(),
+        checklist_id: entry.checklist_id.to_string(),
+        text: entry.text.clone(),
+        done: entry.done,
+        position: entry.position.clone(),
+    }
+}
+
 // ----- conflicts -----
 
 pub fn list_conflicts(store: &Store) -> CommandResult<Vec<ConflictDto>> {
@@ -292,13 +545,18 @@ pub fn list_conflicts(store: &Store) -> CommandResult<Vec<ConflictDto>> {
                     occurrence_title(store, stored.record_id)?,
                     chrono_tz::UTC,
                 ),
-                // Handled when checklist sync lands: no checklist conflict is
-                // ever stored before then.
-                RecordType::Checklist | RecordType::ChecklistEntry => {
-                    return Err(CommandError::invalid_input(
-                        "checklist conflicts are not supported yet",
-                    ));
-                }
+                RecordType::Checklist => (
+                    RecordTypeDto::Checklist,
+                    checklist_title(store, stored.record_id)?,
+                    chrono_tz::UTC,
+                ),
+                RecordType::ChecklistEntry => (
+                    RecordTypeDto::ChecklistEntry,
+                    store
+                        .get_entry(stored.record_id)?
+                        .map_or_else(|| "Unknown entry".into(), |e| e.text),
+                    chrono_tz::UTC,
+                ),
             };
             let (field_label, local_value, remote_value) =
                 describe_conflict(store, &stored.conflict, zone)?;
@@ -384,16 +642,44 @@ fn describe_conflict(
             delete_vs_edit(*deleted_side, &edited)
         }
         Conflict::ChecklistField(c) => (
-            c.field.as_str().into(),
+            checklist_field_label(c.field).into(),
             json_text(&c.local_value),
             json_text(&c.remote_value),
         ),
         Conflict::ChecklistEntryField(c) => (
-            c.field.as_str().into(),
+            checklist_entry_field_label(c.field).into(),
             json_text(&c.local_value),
             json_text(&c.remote_value),
         ),
     })
+}
+
+/// The list's name; the Needs list is shown under its own title.
+fn checklist_title(store: &Store, id: Uuid) -> CommandResult<String> {
+    Ok(match store.get_checklist(id)? {
+        None => "Unknown list".into(),
+        Some(list) if list.kind == ChecklistKind::Needs => "Needs".into(),
+        Some(list) => list.name,
+    })
+}
+
+fn checklist_field_label(field: ChecklistField) -> &'static str {
+    match field {
+        ChecklistField::Kind => "Type",
+        ChecklistField::Name => "Name",
+        ChecklistField::Position => "Order",
+        ChecklistField::Deleted => "Deleted",
+    }
+}
+
+fn checklist_entry_field_label(field: ChecklistEntryField) -> &'static str {
+    match field {
+        ChecklistEntryField::ChecklistId => "List",
+        ChecklistEntryField::Text => "Text",
+        ChecklistEntryField::Done => "Done",
+        ChecklistEntryField::Position => "Order",
+        ChecklistEntryField::Deleted => "Deleted",
+    }
 }
 
 /// The item's title and the day of the occurrence, e.g. "Pills, Tue 17 Nov 2026".

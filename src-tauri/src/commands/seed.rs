@@ -2,7 +2,9 @@
 
 use uuid::Uuid;
 
-use crate::core::domain::{Category, FieldRevs, TimeMode};
+use crate::core::domain::{
+    Category, Checklist, ChecklistKind, FieldRevs, NEEDS_LIST_ID, NEEDS_LIST_NAME, TimeMode,
+};
 use crate::core::store::{Store, StoreResult};
 
 /// Fixed ids, so two devices seeding offline create the same records and
@@ -59,4 +61,31 @@ pub fn seed_default_categories(store: &mut Store) -> StoreResult<usize> {
         created += 1;
     }
     Ok(created)
+}
+
+/// Creates the single "Needs" list when this store has never seen it. Like
+/// the default categories it has a fixed id, so devices seeding offline
+/// converge; a tombstone is left alone (`get_needs_list` restores it).
+/// Returns whether the list was created.
+pub fn seed_needs_list(store: &mut Store) -> StoreResult<bool> {
+    if store.get_checklist(NEEDS_LIST_ID)?.is_some() {
+        return Ok(false);
+    }
+    store.create_checklist(&Checklist {
+        id: NEEDS_LIST_ID,
+        kind: ChecklistKind::Needs,
+        name: NEEDS_LIST_NAME.to_owned(),
+        position: "U".to_owned(),
+        deleted: false,
+        revs: FieldRevs::new(),
+    })?;
+    Ok(true)
+}
+
+/// Everything created after an account's first sync. Returns how many
+/// records were created.
+pub fn seed_defaults(store: &mut Store) -> StoreResult<usize> {
+    let categories = seed_default_categories(store)?;
+    let needs = usize::from(seed_needs_list(store)?);
+    Ok(categories + needs)
 }

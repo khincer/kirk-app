@@ -181,6 +181,39 @@ impl Store {
         self.update_entry(&entry).map(|_| ())
     }
 
+    /// Tombstones every live done entry of one checklist in a single
+    /// transaction with one HLC tick. Returns how many were tombstoned.
+    pub fn soft_delete_done_entries(&mut self, checklist_id: Uuid) -> StoreResult<usize> {
+        let done: Vec<ChecklistEntry> = self
+            .list_entries(checklist_id)?
+            .into_iter()
+            .filter(|e| e.done)
+            .collect();
+        if done.is_empty() {
+            return Ok(0);
+        }
+        let rev = self.tick();
+        let tx = self.conn.transaction()?;
+        let count = done.len();
+        for mut entry in done {
+            entry.deleted = true;
+            entry.revs.set(ChecklistEntryField::Deleted, rev.clone());
+            write_entry(&tx, &entry)?;
+            let value = entry.field_json(ChecklistEntryField::Deleted).to_string();
+            enqueue_outbox(
+                &tx,
+                RecordType::ChecklistEntry,
+                entry.id,
+                ChecklistEntryField::Deleted.as_str(),
+                &rev,
+                &value,
+            )?;
+        }
+        put_state(&tx, STATE_LAST_HLC, &rev.to_sortable_string())?;
+        tx.commit()?;
+        Ok(count)
+    }
+
     pub fn get_entry(&self, id: Uuid) -> StoreResult<Option<ChecklistEntry>> {
         query_entry(&self.conn, id)
     }

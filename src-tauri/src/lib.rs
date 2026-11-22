@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use tauri::{Emitter, Manager};
 
-use crate::commands::{AppState, seed_default_categories};
+use crate::commands::{AppState, seed_defaults};
 use crate::core::store::Store;
 use crate::github::{
     GitHubConfig, GitHubService, GitHubServiceConfig, HttpGitHub, ThreadSleeper, TokenStore,
@@ -92,7 +92,7 @@ fn live_sync(
         clock,
         cadence: Cadence::default(),
         engine: SyncEngine::default(),
-        seed: seed_default_categories,
+        seed: seed_defaults,
         on_status: Box::new(move |status| {
             // A finished round may have applied remote changes, and a
             // sign-out wipes the store: let the reminders recompute.
@@ -195,6 +195,19 @@ pub fn run() {
             commands::create_category,
             commands::update_category,
             commands::delete_category,
+            commands::list_checklists,
+            commands::create_checklist,
+            commands::rename_checklist,
+            commands::delete_checklist,
+            commands::reorder_checklist,
+            commands::get_needs_list,
+            commands::list_checklist_entries,
+            commands::create_checklist_entry,
+            commands::update_checklist_entry_text,
+            commands::set_checklist_entry_done,
+            commands::reorder_checklist_entry,
+            commands::delete_checklist_entry,
+            commands::clear_done_checklist_entries,
             commands::list_conflicts,
             commands::resolve_conflict,
             commands::account::get_session,

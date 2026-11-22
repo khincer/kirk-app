@@ -746,6 +746,33 @@ mod tests {
     }
 
     #[test]
+    fn needs_list_created_on_both_converges() {
+        use crate::commands::seed::seed_needs_list;
+        use crate::core::domain::NEEDS_LIST_ID;
+
+        let server = MemoryTransport::new();
+        let mut a = Store::open_in_memory().unwrap();
+        let mut b = Store::open_in_memory().unwrap();
+        assert!(seed_needs_list(&mut a).unwrap());
+        assert!(seed_needs_list(&mut b).unwrap());
+
+        sync_alternating(&mut a, &mut b, &server);
+
+        for store in [&a, &b] {
+            let lists = store.list_checklists().unwrap();
+            assert_eq!(lists.len(), 1);
+            assert_eq!(lists[0].id, NEEDS_LIST_ID);
+            assert_eq!(lists[0].kind, ChecklistKind::Needs);
+            assert!(store.list_conflicts().unwrap().is_empty());
+            assert_eq!(store.pending_outbox_count().unwrap(), 0);
+        }
+        assert_eq!(
+            a.get_checklist(NEEDS_LIST_ID).unwrap(),
+            b.get_checklist(NEEDS_LIST_ID).unwrap()
+        );
+    }
+
+    #[test]
     fn delete_list_vs_offline_add_restores_list() {
         let server = MemoryTransport::new();
         let (mut a, mut b, list, milk, eggs) = two_devices_with_list(&server);
