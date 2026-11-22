@@ -41,7 +41,7 @@ describe("in-memory checklists", () => {
     const second = await a.getNeedsList();
     expect(first.id).toBe(second.id);
     expect(first.kind).toBe("needs");
-    expect((await a.listChecklists()).filter((l) => l.kind === "needs")).toHaveLength(1);
+    expect((await a.listChecklists()).filter((l) => l.kind === "needs")).toHaveLength(0);
   });
 
   it("needs list cannot be deleted", async () => {

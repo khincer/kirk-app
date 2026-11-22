@@ -9,6 +9,7 @@ import { EntryRow } from "./EntryRow";
 interface Props {
   checklistId: string;
   title: string;
+  emptyText?: string;
   canClearDone?: boolean;
 }
 
@@ -17,12 +18,18 @@ function sinkDone(entries: ChecklistEntry[]): ChecklistEntry[] {
   return [...entries.filter((e) => !e.done), ...entries.filter((e) => e.done)];
 }
 
-export function ChecklistView({ checklistId, title, canClearDone = true }: Props) {
+export function ChecklistView({
+  checklistId,
+  title,
+  emptyText = "Nothing on this list yet.",
+  canClearDone = true,
+}: Props) {
   const { api, version, changed } = useEnv();
   const entries = useAsync(() => api.listEntries(checklistId), [api, version, checklistId]);
   const [text, setText] = useState("");
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const fieldId = useId();
 
   async function run(action: () => Promise<unknown>, failure: string): Promise<boolean> {
@@ -52,11 +59,22 @@ export function ChecklistView({ checklistId, title, canClearDone = true }: Props
   const toggle = (entry: ChecklistEntry) =>
     void run(() => api.setEntryDone(entry.id, !entry.done), `"${entry.text}" was not updated`);
   const remove = (entry: ChecklistEntry) =>
-    void run(() => api.deleteEntry(entry.id), `"${entry.text}" was not removed`);
+    run(() => api.deleteEntry(entry.id), `"${entry.text}" was not removed`);
+
+  const save = (entry: ChecklistEntry, newText: string) =>
+    run(() => api.updateEntryText(entry.id, newText), `"${entry.text}" was not saved`);
 
   const rows = entries.data ? sinkDone(entries.data) : null;
   const hasDone = !!rows?.some((e) => e.done);
-  const emptyText = title === "Needs" ? "No needs noted." : "Nothing on this list yet.";
+
+  /** Moves among the rows shown with the same done state. Up goes after the entry two above, or first. */
+  function move(entry: ChecklistEntry, direction: "up" | "down") {
+    const group = (rows ?? []).filter((e) => e.done === entry.done);
+    const at = group.findIndex((e) => e.id === entry.id);
+    const afterId =
+      direction === "up" ? (group[at - 2]?.id ?? null) : (group[at + 1]?.id ?? null);
+    void run(() => api.reorderEntry(entry.id, afterId), `"${entry.text}" was not moved`);
+  }
 
   return (
     <section className="card checklist" aria-label={title}>
@@ -96,9 +114,31 @@ export function ChecklistView({ checklistId, title, canClearDone = true }: Props
         <StateMessage kind="empty">{emptyText}</StateMessage>
       ) : (
         <ul className="tasks" aria-label="Entries">
-          {rows.map((entry) => (
-            <EntryRow key={entry.id} entry={entry} onToggle={toggle} onDelete={remove} />
-          ))}
+          {rows.map((entry) => {
+            const group = rows.filter((e) => e.done === entry.done);
+            const at = group.findIndex((e) => e.id === entry.id);
+            return (
+              <EntryRow
+                key={entry.id}
+                entry={entry}
+                editing={editingId === entry.id}
+                canMoveUp={at > 0}
+                canMoveDown={at < group.length - 1}
+                onToggle={toggle}
+                onEdit={(e) => setEditingId(e.id)}
+                onClose={() => setEditingId(null)}
+                onSave={async (e, newText) => {
+                  const ok = await save(e, newText);
+                  if (ok) setEditingId(null);
+                  return ok;
+                }}
+                onMove={move}
+                onDelete={async (e) => {
+                  if (await remove(e)) setEditingId(null);
+                }}
+              />
+            );
+          })}
         </ul>
       )}
 

@@ -15,8 +15,8 @@ interface NavLink {
 const WORKSPACE: NavLink[] = [
   { page: "overview", href: "#/", label: "Overview", short: "Home", icon: "home" },
   { page: "agenda", href: "#/agenda", label: "Agenda", short: "Agenda", icon: "calendar" },
-  { page: "reminders", href: "#/reminders", label: "Reminders", short: "Reminders", icon: "check" },
-  { page: "shopping", href: "#/shopping", label: "Shopping", short: "Shopping", icon: "cart" },
+  { page: "reminders", href: "#/reminders", label: "Reminders", short: "To-do", icon: "check" },
+  { page: "shopping", href: "#/shopping", label: "Shopping", short: "Shop", icon: "cart" },
   { page: "needs", href: "#/needs", label: "Needs", short: "Needs", icon: "bookmark" },
   { page: "github", href: "#/github", label: "GitHub", short: "GitHub", icon: "github" },
   { page: "sync", href: "#/sync", label: "Sync review", short: "Sync", icon: "refresh" },
@@ -115,7 +115,7 @@ export function AppShell({ route, conflictCount, dueCount, sampleData, children 
       </div>
 
       <nav className="mobile-nav" aria-label="Mobile">
-        <ul>
+        <ul style={{ gridTemplateColumns: `repeat(${MOBILE.length}, minmax(0, 1fr))` }}>
           {MOBILE.map((l) => (
             <li key={l.page}>
               <a href={l.href} aria-current={route.page === l.page ? "page" : undefined}>

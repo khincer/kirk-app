@@ -83,6 +83,7 @@ describe("Shopping and Needs pages", () => {
   it("needs page has no rename or delete", async () => {
     await setup("#/needs");
     await screen.findByRole("heading", { level: 1, name: "Needs" });
+    expect(await screen.findByLabelText("Add an entry")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /rename|delete list/i })).not.toBeInTheDocument();
     expect(await screen.findByText("No needs noted.")).toBeInTheDocument();
   });
@@ -92,6 +93,114 @@ describe("Shopping and Needs pages", () => {
     const nav = screen.getByRole("navigation", { name: "Main" });
     expect(within(nav).getByRole("link", { name: /^Shopping/ })).toHaveAttribute("href", "#/shopping");
     expect(within(nav).getByRole("link", { name: /^Needs/ })).toHaveAttribute("href", "#/needs");
+  });
+
+  async function openEdit(user: User, text: string) {
+    await user.click(screen.getByRole("button", { name: `Edit "${text}"` }));
+  }
+
+  async function threeEntries(user: User) {
+    await setupList(user);
+  }
+
+  async function setupList(user: User) {
+    await openNewList(user, "Pantry");
+    await addEntry(user, "Milk");
+    await addEntry(user, "Eggs");
+    await addEntry(user, "Rice");
+  }
+
+  it("edit an entry's text", async () => {
+    const { user } = await setup("#/shopping");
+    await threeEntries(user);
+
+    await openEdit(user, "Eggs");
+    const field = screen.getByLabelText("Text for Eggs");
+    await user.clear(field);
+    await user.type(field, "Free-range eggs{Enter}");
+
+    await waitFor(() => expect(rowTexts()).toEqual(["Milk", "Free-range eggs", "Rice"]));
+  });
+
+  it("blank edit is rejected", async () => {
+    const { user } = await setup("#/shopping");
+    await threeEntries(user);
+
+    await openEdit(user, "Eggs");
+    await user.clear(screen.getByLabelText("Text for Eggs"));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("An entry needs some text.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(rowTexts()).toEqual(["Milk", "Eggs", "Rice"]);
+  });
+
+  it("closes edit mode on Escape without saving", async () => {
+    const { user } = await setup("#/shopping");
+    await threeEntries(user);
+
+    await openEdit(user, "Eggs");
+    await user.type(screen.getByLabelText("Text for Eggs"), "xyz{Escape}");
+    expect(rowTexts()).toEqual(["Milk", "Eggs", "Rice"]);
+  });
+
+  it("move an entry down and up", async () => {
+    const { user } = await setup("#/shopping");
+    await threeEntries(user);
+
+    await openEdit(user, "Milk");
+    expect(screen.getByRole("button", { name: /Move "Milk" up/ })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: /Move "Milk" down/ }));
+    await waitFor(() => expect(within(screen.getByRole("list", { name: "Entries" })).getAllByRole("listitem")[1]).toHaveTextContent("Milk"));
+    await user.click(screen.getByRole("button", { name: /Move "Milk" down/ }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Move "Milk" down/ })).toBeDisabled());
+
+    await user.click(screen.getByRole("button", { name: /Move "Milk" up/ }));
+    await user.click(screen.getByRole("button", { name: /Move "Milk" up/ }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Move "Milk" up/ })).toBeDisabled());
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(rowTexts()).toEqual(["Milk", "Eggs", "Rice"]);
+  });
+
+  it("remove an entry from edit mode", async () => {
+    const { user } = await setup("#/shopping");
+    await threeEntries(user);
+
+    await openEdit(user, "Eggs");
+    await user.click(screen.getByRole("button", { name: 'Remove "Eggs"' }));
+
+    await waitFor(() => expect(rowTexts()).toEqual(["Milk", "Rice"]));
+  });
+
+  it("rename a list", async () => {
+    const { user } = await setup("#/shopping");
+    await openNewList(user, "Pantry");
+
+    await user.click(screen.getByRole("button", { name: "Rename list" }));
+    const field = screen.getByLabelText("New name for Pantry");
+    await user.clear(field);
+    await user.type(field, "Weekly shop{Enter}");
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Weekly shop" })).toBeInTheDocument();
+  });
+
+  it("delete a list after confirming", async () => {
+    const { user } = await setup("#/shopping");
+    await openNewList(user, "Pantry");
+
+    await user.click(screen.getByRole("button", { name: "Delete list" }));
+    expect(screen.getByRole("heading", { level: 1, name: "Pantry" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Delete Pantry" }));
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Shopping" })).toBeInTheDocument();
+    expect(screen.queryByText("That list is gone.")).not.toBeInTheDocument();
+    expect(await screen.findByText("No lists yet. Add the first one above.")).toBeInTheDocument();
+  });
+
+  it("unknown list id shows the gone message", async () => {
+    await setup("#/shopping?list=missing");
+    expect(await screen.findByText("That list is gone.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "All lists" })).toHaveAttribute("href", "#/shopping");
   });
 
   it("lists show how many entries are left", async () => {

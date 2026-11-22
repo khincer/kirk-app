@@ -67,8 +67,13 @@ export function ShoppingPage({ listId }: { listId: string | null }) {
             list={list}
             onRename={(name) => run(() => api.renameChecklist(list.id, name), "Not renamed")}
             onDelete={async () => {
-              if (await run(() => api.deleteChecklist(list.id), "Not deleted")) {
+              // Leave the list first so it never renders as "gone", then refresh.
+              try {
+                await api.deleteChecklist(list.id);
+                window.addEventListener("hashchange", changed, { once: true });
                 window.location.hash = shoppingHref();
+              } catch (err) {
+                setError(`Not deleted: ${(err as Error).message}`);
               }
             }}
           />

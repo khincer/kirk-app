@@ -657,7 +657,9 @@ export function createInMemoryApi(options: InMemoryOptions = {}): InMemoryApi {
     },
 
     async listChecklists() {
-      return lists().map(listDto);
+      return lists()
+        .filter((l) => l.kind === "shop")
+        .map(listDto);
     },
 
     async createChecklist(name) {

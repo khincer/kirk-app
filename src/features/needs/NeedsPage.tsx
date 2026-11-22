@@ -16,7 +16,7 @@ export function NeedsPage() {
       ) : !needs.data ? (
         <StateMessage kind="loading">Loading…</StateMessage>
       ) : (
-        <ChecklistView checklistId={needs.data.id} title="Needs" />
+        <ChecklistView checklistId={needs.data.id} title="Needs" emptyText="No needs noted." />
       )}
     </>
   );
