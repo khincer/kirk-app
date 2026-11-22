@@ -2295,3 +2295,72 @@ p {
     scroll-behavior: auto !important;
   }
 }
+
+/* ----- shopping and needs ----- */
+
+.add-entry {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+  padding-bottom: 16px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.add-entry .field {
+  flex: 1 1 auto;
+}
+
+.checklist-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 12px;
+}
+
+.task .icon-button {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-color: transparent;
+  background: none;
+}
+
+.list-manage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+.list-index {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.list-index li {
+  border-bottom: 1px solid var(--line);
+}
+
+.list-index li:last-child {
+  border: 0;
+}
+
+.list-index a {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  color: var(--text);
+  text-decoration: none;
+  font-weight: 650;
+  font-size: 14px;
+}
+
+.list-index-count {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}

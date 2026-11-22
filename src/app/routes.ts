@@ -9,6 +9,8 @@ export type Route =
   | { page: "reminders"; filter: ItemFilter; categoryId: string | null }
   | { page: "sync" }
   | { page: "github" }
+  | { page: "shopping"; listId: string | null }
+  | { page: "needs" }
   | { page: "settings"; section: SettingsSection };
 
 export const PAGE_LABELS: Record<Route["page"], string> = {
@@ -17,6 +19,8 @@ export const PAGE_LABELS: Record<Route["page"], string> = {
   reminders: "Reminders",
   sync: "Sync review",
   github: "GitHub",
+  shopping: "Shopping",
+  needs: "Needs",
   settings: "Settings",
 };
 
@@ -45,6 +49,10 @@ export function parseRoute(hash: string): Route {
       return { page: "sync" };
     case "/github":
       return { page: "github" };
+    case "/shopping":
+      return { page: "shopping", listId: params.get("list") || null };
+    case "/needs":
+      return { page: "needs" };
     case "/settings": {
       const section = params.get("section") as SettingsSection | null;
       return {
@@ -65,6 +73,10 @@ export function remindersHref(filter: ItemFilter, categoryId?: string | null): s
 
 export function agendaHref(day?: string): string {
   return day ? `#/agenda?day=${day}` : "#/agenda";
+}
+
+export function shoppingHref(listId?: string): string {
+  return listId ? `#/shopping?list=${encodeURIComponent(listId)}` : "#/shopping";
 }
 
 export function settingsHref(section: SettingsSection): string {
