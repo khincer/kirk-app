@@ -784,7 +784,8 @@ impl Store {
         put_state(&self.conn, STATE_LAST_SYNCED_AT, at)
     }
 
-    /// Deletes every record (items, categories, occurrence states), pending
+    /// Deletes every record (items, categories, occurrence states,
+    /// checklists and their entries), pending
     /// change, conflict, base revision, all
     /// sync state (cursor, owner, clock), the notification log and the
     /// GitHub cache, then compacts the file so deleted
@@ -800,6 +801,8 @@ impl Store {
             "DELETE FROM items;
              DELETE FROM categories;
              DELETE FROM occurrences;
+             DELETE FROM checklists;
+             DELETE FROM checklist_entries;
              DELETE FROM outbox;
              DELETE FROM base_revs;
              DELETE FROM conflicts;
@@ -1396,6 +1399,12 @@ mod tests {
             .create_category(&Category::new("Work", TimeMode::Fixed).unwrap())
             .unwrap();
         store.set_server_cursor("42").unwrap();
+        let list = store
+            .create_checklist(&shop_list("Groceries", "U"))
+            .unwrap();
+        store
+            .create_entry(&ChecklistEntry::new(list.id, "Milk", "U").unwrap())
+            .unwrap();
         store
             .save_conflicts(
                 item.id,
@@ -1420,8 +1429,46 @@ mod tests {
         assert_eq!(store.last_synced_at().unwrap(), None);
         assert_eq!(store.item_base_revs(item.id).unwrap(), FieldRevs::new());
         assert_ne!(store.node_id(), old_node);
+        assert!(store.get_checklist(list.id).unwrap().is_none());
+        assert_every_table_wiped(&store);
         // Still usable afterwards.
         store.create_item(&new_item("Next", 5)).unwrap();
+    }
+
+    /// Every table is empty after a wipe, except `sync_state`, which holds
+    /// only the new node id. Enumerates the schema so a new table cannot be
+    /// missed by `wipe_all`.
+    fn assert_every_table_wiped(store: &Store) {
+        let mut stmt = store
+            .conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            )
+            .unwrap();
+        let tables: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            tables.iter().any(|t| t == "checklist_entries"),
+            "{tables:?}"
+        );
+        for table in &tables {
+            let rows: i64 = store
+                .conn
+                .query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            let expected = if table == "sync_state" { 1 } else { 0 };
+            assert_eq!(rows, expected, "rows left in {table}");
+        }
+        let kept: String = store
+            .conn
+            .query_row("SELECT key FROM sync_state", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, STATE_NODE_ID);
     }
 
     #[test]
