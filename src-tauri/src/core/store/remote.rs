@@ -753,7 +753,12 @@ fn delete_pending(tx: &Connection, id: Uuid) -> StoreResult<bool> {
             |r| r.get(0),
         )
         .optional()?;
-    Ok(latest.is_some_and(|v| v == deleted_json(RecordType::Checklist, true).to_string()))
+    // Compare parsed JSON: a `String` compared to a `Json` matches a JSON
+    // string, not the stored JSON text.
+    let deleted = deleted_json(RecordType::Checklist, true);
+    Ok(latest
+        .and_then(|v| serde_json::from_str::<Json>(&v).ok())
+        .is_some_and(|v| v == deleted))
 }
 
 /// Restores the tombstoned checklist of each live entry in `entries` (with
