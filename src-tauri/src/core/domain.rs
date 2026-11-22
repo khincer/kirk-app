@@ -61,6 +61,10 @@ pub enum ValidationError {
     EmptyTitle,
     #[error("category name must not be empty")]
     EmptyCategoryName,
+    #[error("checklist name must not be empty")]
+    EmptyChecklistName,
+    #[error("entry text must not be empty")]
+    EmptyEntryText,
     #[error("invalid recurrence: {0}")]
     InvalidRecurrence(String),
 }
@@ -160,6 +164,191 @@ impl Category {
             CategoryField::Name => serde_json::json!(self.name),
             CategoryField::DefaultTimeMode => serde_json::json!(self.default_time_mode),
             CategoryField::Deleted => serde_json::json!(self.deleted),
+        }
+    }
+}
+
+/// Fixed id of the single "Needs" list, so every device converges on one row.
+pub const NEEDS_LIST_ID: Uuid = uuid::uuid!("6e656564-7300-4000-8000-000000000001");
+pub const NEEDS_LIST_NAME: &str = "needs";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChecklistKind {
+    /// A user-created shopping list.
+    Shop,
+    /// The single built-in "Needs" list.
+    Needs,
+}
+
+impl ChecklistKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Shop => "shop",
+            Self::Needs => "needs",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [Self::Shop, Self::Needs]
+            .into_iter()
+            .find(|k| k.as_str() == s)
+    }
+}
+
+/// Syncable fields of a [`Checklist`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum ChecklistField {
+    Kind,
+    Name,
+    Position,
+    Deleted,
+}
+
+impl ChecklistField {
+    pub const ALL: [ChecklistField; 4] = [Self::Kind, Self::Name, Self::Position, Self::Deleted];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Kind => "kind",
+            Self::Name => "name",
+            Self::Position => "position",
+            Self::Deleted => "deleted",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.as_str() == s)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Checklist {
+    pub id: Uuid,
+    pub kind: ChecklistKind,
+    pub name: String,
+    /// Fractional-index sort key.
+    pub position: String,
+    pub deleted: bool,
+    pub revs: FieldRevs<ChecklistField>,
+}
+
+impl Checklist {
+    pub fn new(
+        kind: ChecklistKind,
+        name: impl Into<String>,
+        position: impl Into<String>,
+    ) -> Result<Self, ValidationError> {
+        let list = Self {
+            id: Uuid::new_v4(),
+            kind,
+            name: name.into(),
+            position: position.into(),
+            deleted: false,
+            revs: FieldRevs::new(),
+        };
+        list.validate()?;
+        Ok(list)
+    }
+
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if self.name.trim().is_empty() {
+            return Err(ValidationError::EmptyChecklistName);
+        }
+        Ok(())
+    }
+
+    /// JSON encoding of a single field value (used for the outbox).
+    pub fn field_json(&self, field: ChecklistField) -> serde_json::Value {
+        match field {
+            ChecklistField::Kind => serde_json::json!(self.kind.as_str()),
+            ChecklistField::Name => serde_json::json!(self.name),
+            ChecklistField::Position => serde_json::json!(self.position),
+            ChecklistField::Deleted => serde_json::json!(self.deleted),
+        }
+    }
+}
+
+/// Syncable fields of a [`ChecklistEntry`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum ChecklistEntryField {
+    ChecklistId,
+    Text,
+    Done,
+    Position,
+    Deleted,
+}
+
+impl ChecklistEntryField {
+    pub const ALL: [ChecklistEntryField; 5] = [
+        Self::ChecklistId,
+        Self::Text,
+        Self::Done,
+        Self::Position,
+        Self::Deleted,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ChecklistId => "checklist_id",
+            Self::Text => "text",
+            Self::Done => "done",
+            Self::Position => "position",
+            Self::Deleted => "deleted",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.as_str() == s)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChecklistEntry {
+    pub id: Uuid,
+    pub checklist_id: Uuid,
+    pub text: String,
+    pub done: bool,
+    /// Fractional-index sort key.
+    pub position: String,
+    pub deleted: bool,
+    pub revs: FieldRevs<ChecklistEntryField>,
+}
+
+impl ChecklistEntry {
+    pub fn new(
+        checklist_id: Uuid,
+        text: impl Into<String>,
+        position: impl Into<String>,
+    ) -> Result<Self, ValidationError> {
+        let entry = Self {
+            id: Uuid::new_v4(),
+            checklist_id,
+            text: text.into(),
+            done: false,
+            position: position.into(),
+            deleted: false,
+            revs: FieldRevs::new(),
+        };
+        entry.validate()?;
+        Ok(entry)
+    }
+
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if self.text.trim().is_empty() {
+            return Err(ValidationError::EmptyEntryText);
+        }
+        Ok(())
+    }
+
+    /// JSON encoding of a single field value (used for the outbox).
+    pub fn field_json(&self, field: ChecklistEntryField) -> serde_json::Value {
+        match field {
+            ChecklistEntryField::ChecklistId => serde_json::json!(self.checklist_id),
+            ChecklistEntryField::Text => serde_json::json!(self.text),
+            ChecklistEntryField::Done => serde_json::json!(self.done),
+            ChecklistEntryField::Position => serde_json::json!(self.position),
+            ChecklistEntryField::Deleted => serde_json::json!(self.deleted),
         }
     }
 }
@@ -554,5 +743,41 @@ mod tests {
         revs.set(ItemField::Title, rev.clone());
         assert_eq!(revs.get(ItemField::Title), Some(&rev));
         assert_eq!(revs.get(ItemField::Notes), None);
+    }
+
+    #[test]
+    fn checklist_rejects_blank_name() {
+        assert_eq!(
+            Checklist::new(ChecklistKind::Shop, "   ", "a0").unwrap_err(),
+            ValidationError::EmptyChecklistName
+        );
+    }
+
+    #[test]
+    fn entry_rejects_blank_text() {
+        assert_eq!(
+            ChecklistEntry::new(Uuid::new_v4(), "", "a0").unwrap_err(),
+            ValidationError::EmptyEntryText
+        );
+    }
+
+    #[test]
+    fn checklist_fields_round_trip() {
+        for f in ChecklistField::ALL {
+            assert_eq!(ChecklistField::parse(f.as_str()), Some(f));
+        }
+        for f in ChecklistEntryField::ALL {
+            assert_eq!(ChecklistEntryField::parse(f.as_str()), Some(f));
+        }
+        for k in [ChecklistKind::Shop, ChecklistKind::Needs] {
+            assert_eq!(ChecklistKind::parse(k.as_str()), Some(k));
+        }
+    }
+
+    #[test]
+    fn new_entry_is_not_done() {
+        let e = ChecklistEntry::new(Uuid::new_v4(), "milk", "a0").unwrap();
+        assert!(!e.done);
+        assert!(!e.deleted);
     }
 }
