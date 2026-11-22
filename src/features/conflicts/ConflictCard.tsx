@@ -12,6 +12,8 @@ const RECORD_KINDS: Record<Conflict["recordType"], string> = {
   category: "Category",
   // The record title names the day, e.g. "Pills, Tue 17 Nov 2026".
   occurrence: "One day of a repeating reminder",
+  checklist: "List",
+  checklistEntry: "List entry",
 };
 
 function Value({ segments }: { segments: Segments }) {

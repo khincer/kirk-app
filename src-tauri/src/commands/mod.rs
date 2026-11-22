@@ -30,7 +30,7 @@ use crate::sync::LiveSync;
 use dto::*;
 use error::{CommandError, CommandResult};
 
-pub use seed::seed_default_categories;
+pub use seed::{seed_default_categories, seed_defaults};
 
 /// Managed state: the single local store, the live sync that shares it
 /// (when Supabase is configured), the reminder scheduler and GitHub.
@@ -72,13 +72,27 @@ impl AppState {
     /// lets the reminder scheduler recompute what is due.
     fn mutate<T>(&self, f: impl FnOnce(&mut Store) -> CommandResult<T>) -> CommandResult<T> {
         let result = f(&mut *self.lock()?)?;
+        self.after_local_edit();
+        Ok(result)
+    }
+
+    fn after_local_edit(&self) {
         if let Some(sync) = &self.sync {
             sync.local_edit();
         }
         if let Some(notify) = &self.notify {
             notify.wake();
         }
-        Ok(result)
+    }
+
+    /// The Needs list. Usually a plain read; the edit hooks run only when
+    /// the list had to be seeded or restored.
+    fn needs_list(&self) -> CommandResult<ChecklistDto> {
+        let (list, wrote) = service::get_needs_list(&mut *self.lock()?)?;
+        if wrote {
+            self.after_local_edit();
+        }
+        Ok(list)
     }
 }
 
@@ -191,6 +205,104 @@ pub fn update_category(
 #[tauri::command]
 pub fn delete_category(state: State<'_, AppState>, id: String) -> CommandResult<()> {
     state.mutate(|store| service::delete_category(store, &id))
+}
+
+#[tauri::command]
+pub fn list_checklists(state: State<'_, AppState>) -> CommandResult<Vec<ChecklistDto>> {
+    service::list_checklists(&*state.lock()?)
+}
+
+#[tauri::command]
+pub fn create_checklist(
+    state: State<'_, AppState>,
+    input: ChecklistInput,
+) -> CommandResult<ChecklistDto> {
+    state.mutate(|store| service::create_checklist(store, &input))
+}
+
+#[tauri::command]
+pub fn rename_checklist(
+    state: State<'_, AppState>,
+    id: String,
+    input: ChecklistInput,
+) -> CommandResult<ChecklistDto> {
+    state.mutate(|store| service::rename_checklist(store, &id, &input))
+}
+
+#[tauri::command]
+pub fn delete_checklist(state: State<'_, AppState>, id: String) -> CommandResult<()> {
+    state.mutate(|store| service::delete_checklist(store, &id))
+}
+
+#[tauri::command]
+pub fn reorder_checklist(
+    state: State<'_, AppState>,
+    id: String,
+    after_id: Option<String>,
+) -> CommandResult<ChecklistDto> {
+    state.mutate(|store| service::reorder_checklist(store, &id, after_id.as_deref()))
+}
+
+#[tauri::command]
+pub fn get_needs_list(state: State<'_, AppState>) -> CommandResult<ChecklistDto> {
+    state.needs_list()
+}
+
+#[tauri::command]
+pub fn list_checklist_entries(
+    state: State<'_, AppState>,
+    checklist_id: String,
+) -> CommandResult<Vec<ChecklistEntryDto>> {
+    service::list_checklist_entries(&*state.lock()?, &checklist_id)
+}
+
+#[tauri::command]
+pub fn create_checklist_entry(
+    state: State<'_, AppState>,
+    checklist_id: String,
+    text: String,
+) -> CommandResult<ChecklistEntryDto> {
+    state.mutate(|store| service::create_checklist_entry(store, &checklist_id, &text))
+}
+
+#[tauri::command]
+pub fn update_checklist_entry_text(
+    state: State<'_, AppState>,
+    id: String,
+    text: String,
+) -> CommandResult<ChecklistEntryDto> {
+    state.mutate(|store| service::update_checklist_entry_text(store, &id, &text))
+}
+
+#[tauri::command]
+pub fn set_checklist_entry_done(
+    state: State<'_, AppState>,
+    id: String,
+    done: bool,
+) -> CommandResult<ChecklistEntryDto> {
+    state.mutate(|store| service::set_checklist_entry_done(store, &id, done))
+}
+
+#[tauri::command]
+pub fn reorder_checklist_entry(
+    state: State<'_, AppState>,
+    id: String,
+    after_id: Option<String>,
+) -> CommandResult<ChecklistEntryDto> {
+    state.mutate(|store| service::reorder_checklist_entry(store, &id, after_id.as_deref()))
+}
+
+#[tauri::command]
+pub fn delete_checklist_entry(state: State<'_, AppState>, id: String) -> CommandResult<()> {
+    state.mutate(|store| service::delete_checklist_entry(store, &id))
+}
+
+#[tauri::command]
+pub fn clear_done_checklist_entries(
+    state: State<'_, AppState>,
+    checklist_id: String,
+) -> CommandResult<u32> {
+    state.mutate(|store| service::clear_done_checklist_entries(store, &checklist_id))
 }
 
 #[tauri::command]

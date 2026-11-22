@@ -17,6 +17,8 @@ export type IconName =
   | "refresh"
   | "settings"
   | "plus"
+  | "cart"
+  | "bookmark"
   | "clock"
   | "close"
   | "chevron-left"
@@ -47,6 +49,12 @@ export function IconSprite() {
       </symbol>
       <symbol id="i-plus" viewBox="0 0 24 24">
         <path d="M12 5v14M5 12h14" />
+      </symbol>
+      <symbol id="i-cart" viewBox="0 0 24 24">
+        <path d="M3 4h3l2.5 11h10L21 8H7M9 20h.01M18 20h.01" />
+      </symbol>
+      <symbol id="i-bookmark" viewBox="0 0 24 24">
+        <path d="M6 3h12v18l-6-4-6 4z" />
       </symbol>
       <symbol id="i-clock" viewBox="0 0 24 24">
         <circle cx="12" cy="12" r="9" />

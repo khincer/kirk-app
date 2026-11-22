@@ -3,11 +3,13 @@ import { AccountGate } from "../features/account/account";
 import { SignInScreen } from "../features/account/SignInScreen";
 import { AgendaPage } from "../features/agenda/AgendaPage";
 import { SyncReviewPage } from "../features/conflicts/SyncReviewPage";
+import { NeedsPage } from "../features/needs/NeedsPage";
 import { GitHubPage } from "../features/github/GitHubPage";
 import { OverviewPage } from "../features/overview/OverviewPage";
 import { ReminderEditor } from "../features/reminders/editor/ReminderEditor";
 import { RemindersPage } from "../features/reminders/RemindersPage";
 import { SettingsPage } from "../features/settings/SettingsPage";
+import { ShoppingPage } from "../features/shopping/ShoppingPage";
 import { useAsync } from "../shared/hooks/useAsync";
 import { IconSprite } from "../shared/ui/Icon";
 import { ToastProvider } from "../shared/ui/Toast";
@@ -67,6 +69,8 @@ function Screens({ sampleData }: { sampleData: boolean }) {
         )}
         {route.page === "sync" && <SyncReviewPage />}
         {route.page === "github" && <GitHubPage />}
+        {route.page === "shopping" && <ShoppingPage listId={route.listId} />}
+        {route.page === "needs" && <NeedsPage />}
         {route.page === "settings" && <SettingsPage section={route.section} />}
       </AppShell>
       {editing && <ReminderEditor target={editing} onClose={() => setEditing(null)} />}

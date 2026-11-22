@@ -20,6 +20,7 @@ use super::domain::{
 use super::hlc::{Hlc, HlcClock};
 use super::merge::Conflict;
 
+mod checklists;
 mod protected;
 mod remote;
 
@@ -72,6 +73,8 @@ pub enum RecordType {
     Category,
     /// The done state of one occurrence of a recurring item.
     Occurrence,
+    Checklist,
+    ChecklistEntry,
 }
 
 impl RecordType {
@@ -80,13 +83,21 @@ impl RecordType {
             Self::Item => "item",
             Self::Category => "category",
             Self::Occurrence => "occurrence",
+            Self::Checklist => "checklist",
+            Self::ChecklistEntry => "checklist_entry",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        [Self::Item, Self::Category, Self::Occurrence]
-            .into_iter()
-            .find(|t| t.as_str() == s)
+        [
+            Self::Item,
+            Self::Category,
+            Self::Occurrence,
+            Self::Checklist,
+            Self::ChecklistEntry,
+        ]
+        .into_iter()
+        .find(|t| t.as_str() == s)
     }
 }
 
@@ -242,6 +253,41 @@ CREATE TABLE occurrences (
     deleted_rev         TEXT
 );
 CREATE INDEX occurrences_by_item ON occurrences (item_id);
+"#,
+    r#"
+-- Undated checklists (shopping lists and the single "Needs" list) and their
+-- entries, synced as records of type `checklist` and `checklist_entry`.
+CREATE TABLE checklists (
+    id           TEXT PRIMARY KEY NOT NULL,
+    kind         TEXT NOT NULL,
+    kind_rev     TEXT,
+    name         TEXT NOT NULL,
+    name_rev     TEXT,
+    position     TEXT NOT NULL,
+    position_rev TEXT,
+    deleted      INTEGER NOT NULL DEFAULT 0,
+    deleted_rev  TEXT
+);
+
+CREATE TABLE checklist_entries (
+    id               TEXT PRIMARY KEY NOT NULL,
+    checklist_id     TEXT NOT NULL,
+    checklist_id_rev TEXT,
+    text             TEXT NOT NULL,
+    text_rev         TEXT,
+    done             INTEGER NOT NULL DEFAULT 0,
+    done_rev         TEXT,
+    position         TEXT NOT NULL,
+    position_rev     TEXT,
+    deleted          INTEGER NOT NULL DEFAULT 0,
+    deleted_rev      TEXT
+);
+CREATE INDEX checklist_entries_by_list ON checklist_entries (checklist_id);
+
+-- A migration that adds a record type resets the pull cursor to 0: rows of
+-- types this device did not know were skipped, and re-pulling is idempotent
+-- (docs/sync.md). A new database has no cursor and keeps none.
+UPDATE sync_state SET value = '0' WHERE key = 'server_cursor';
 "#,
 ];
 
@@ -743,7 +789,8 @@ impl Store {
         put_state(&self.conn, STATE_LAST_SYNCED_AT, at)
     }
 
-    /// Deletes every record (items, categories, occurrence states), pending
+    /// Deletes every record (items, categories, occurrence states,
+    /// checklists and their entries), pending
     /// change, conflict, base revision, all
     /// sync state (cursor, owner, clock), the notification log and the
     /// GitHub cache, then compacts the file so deleted
@@ -759,6 +806,8 @@ impl Store {
             "DELETE FROM items;
              DELETE FROM categories;
              DELETE FROM occurrences;
+             DELETE FROM checklists;
+             DELETE FROM checklist_entries;
              DELETE FROM outbox;
              DELETE FROM base_revs;
              DELETE FROM conflicts;
@@ -899,17 +948,20 @@ impl Store {
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        // A conflict of a record type this build does not know (stored by a
+        // newer build) is not shown here.
         rows.into_iter()
-            .map(|(id, record_type, record_id, field, detail)| {
-                Ok(StoredConflict {
-                    id,
-                    record_type: RecordType::parse(&record_type).ok_or_else(|| {
-                        conversion_error(1, format!("unknown record type {record_type}"))
-                    })?,
-                    record_id: parse_uuid(2, &record_id)?,
-                    field,
-                    conflict: serde_json::from_str(&detail)?,
-                })
+            .filter_map(|(id, record_type, record_id, field, detail)| {
+                let record_type = RecordType::parse(&record_type)?;
+                Some((|| -> StoreResult<StoredConflict> {
+                    Ok(StoredConflict {
+                        id,
+                        record_type,
+                        record_id: parse_uuid(2, &record_id)?,
+                        field,
+                        conflict: serde_json::from_str(&detail)?,
+                    })
+                })())
             })
             .collect()
     }
@@ -1310,7 +1362,10 @@ fn category_from_row(row: &Row<'_>) -> rusqlite::Result<Category> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::domain::{ItemFieldValue, ItemKind, TimeMode};
+    use crate::core::domain::{
+        Checklist, ChecklistEntry, ChecklistField, ChecklistKind, ItemFieldValue, ItemKind,
+        TimeMode,
+    };
     use crate::core::merge::FieldConflict;
     use crate::core::recurrence::Recurrence;
     use chrono::{NaiveDate, TimeZone, Utc};
@@ -1349,6 +1404,12 @@ mod tests {
             .create_category(&Category::new("Work", TimeMode::Fixed).unwrap())
             .unwrap();
         store.set_server_cursor("42").unwrap();
+        let list = store
+            .create_checklist(&shop_list("Groceries", "U"))
+            .unwrap();
+        store
+            .create_entry(&ChecklistEntry::new(list.id, "Milk", "U").unwrap())
+            .unwrap();
         store
             .save_conflicts(
                 item.id,
@@ -1373,8 +1434,46 @@ mod tests {
         assert_eq!(store.last_synced_at().unwrap(), None);
         assert_eq!(store.item_base_revs(item.id).unwrap(), FieldRevs::new());
         assert_ne!(store.node_id(), old_node);
+        assert!(store.get_checklist(list.id).unwrap().is_none());
+        assert_every_table_wiped(&store);
         // Still usable afterwards.
         store.create_item(&new_item("Next", 5)).unwrap();
+    }
+
+    /// Every table is empty after a wipe, except `sync_state`, which holds
+    /// only the new node id. Enumerates the schema so a new table cannot be
+    /// missed by `wipe_all`.
+    fn assert_every_table_wiped(store: &Store) {
+        let mut stmt = store
+            .conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            )
+            .unwrap();
+        let tables: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            tables.iter().any(|t| t == "checklist_entries"),
+            "{tables:?}"
+        );
+        for table in &tables {
+            let rows: i64 = store
+                .conn
+                .query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            let expected = if table == "sync_state" { 1 } else { 0 };
+            assert_eq!(rows, expected, "rows left in {table}");
+        }
+        let kept: String = store
+            .conn
+            .query_row("SELECT key FROM sync_state", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, STATE_NODE_ID);
     }
 
     #[test]
@@ -1411,6 +1510,160 @@ mod tests {
         store.update_item(&edited).unwrap();
         assert_eq!(store.pending_record_count().unwrap(), 2);
         assert!(store.pending_outbox_count().unwrap() > 2);
+    }
+
+    fn shop_list(name: &str, position: &str) -> Checklist {
+        Checklist::new(ChecklistKind::Shop, name, position).unwrap()
+    }
+
+    fn entry_ids(store: &Store, list: Uuid) -> Vec<Uuid> {
+        store
+            .list_entries(list)
+            .unwrap()
+            .iter()
+            .map(|e| e.id)
+            .collect()
+    }
+
+    #[test]
+    fn checklist_crud_enqueues_every_field() {
+        let mut store = Store::open_in_memory().unwrap();
+        let list = store
+            .create_checklist(&shop_list("Groceries", "m"))
+            .unwrap();
+        assert_eq!(store.pending_outbox_count().unwrap(), 4);
+        assert_eq!(store.get_checklist(list.id).unwrap(), Some(list.clone()));
+        assert!(list.revs.get(ChecklistField::Name).is_some());
+        assert!(matches!(
+            store.create_checklist(&list),
+            Err(StoreError::AlreadyExists(_))
+        ));
+        store.soft_delete_checklist(list.id).unwrap();
+        assert!(store.list_checklists().unwrap().is_empty());
+        assert!(store.get_checklist(list.id).unwrap().unwrap().deleted);
+    }
+
+    #[test]
+    fn update_checklist_enqueues_only_changed_fields() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut list = store
+            .create_checklist(&shop_list("Groceries", "m"))
+            .unwrap();
+        let before = store.pending_outbox_count().unwrap();
+        assert_eq!(store.update_checklist(&list).unwrap(), list);
+        assert_eq!(store.pending_outbox_count().unwrap(), before);
+        list.name = "Market".into();
+        let updated = store.update_checklist(&list).unwrap();
+        assert_eq!(store.pending_outbox_count().unwrap(), before + 1);
+        assert_eq!(
+            store.get_checklist(list.id).unwrap().unwrap().name,
+            "Market"
+        );
+        assert!(updated.revs.get(ChecklistField::Name) > updated.revs.get(ChecklistField::Kind));
+    }
+
+    #[test]
+    fn list_checklists_orders_by_position() {
+        let mut store = Store::open_in_memory().unwrap();
+        let b = store.create_checklist(&shop_list("B", "b")).unwrap();
+        let c = store.create_checklist(&shop_list("C", "c")).unwrap();
+        let a = store.create_checklist(&shop_list("A", "a")).unwrap();
+        let ids: Vec<Uuid> = store
+            .list_checklists()
+            .unwrap()
+            .iter()
+            .map(|l| l.id)
+            .collect();
+        assert_eq!(ids, vec![a.id, b.id, c.id]);
+    }
+
+    #[test]
+    fn entries_crud_and_tombstones() {
+        let mut store = Store::open_in_memory().unwrap();
+        let list = store
+            .create_checklist(&shop_list("Groceries", "m"))
+            .unwrap();
+        let other = store.create_checklist(&shop_list("Other", "n")).unwrap();
+        let outbox = store.pending_outbox_count().unwrap();
+        let second = store
+            .create_entry(&ChecklistEntry::new(list.id, "Milk", "b").unwrap())
+            .unwrap();
+        let first = store
+            .create_entry(&ChecklistEntry::new(list.id, "Eggs", "a").unwrap())
+            .unwrap();
+        store
+            .create_entry(&ChecklistEntry::new(other.id, "Salt", "a").unwrap())
+            .unwrap();
+        assert_eq!(store.pending_outbox_count().unwrap(), outbox + 15);
+        assert_eq!(entry_ids(&store, list.id), vec![first.id, second.id]);
+
+        let mut done = first.clone();
+        done.done = true;
+        let before = store.pending_outbox_count().unwrap();
+        store.update_entry(&done).unwrap();
+        assert_eq!(store.pending_outbox_count().unwrap(), before + 1);
+        assert!(store.get_entry(first.id).unwrap().unwrap().done);
+
+        store.soft_delete_entry(second.id).unwrap();
+        assert_eq!(entry_ids(&store, list.id), vec![first.id]);
+        assert!(store.get_entry(second.id).unwrap().unwrap().deleted);
+    }
+
+    #[test]
+    fn migration_upgrades_existing_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kirk.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            let previous = MIGRATIONS.len() - 1;
+            for sql in &MIGRATIONS[..previous] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", previous as u32)
+                .unwrap();
+            conn.execute(
+                "INSERT INTO categories (id, name, default_time_mode) VALUES (?1, 'Home', 'floating')",
+                [Uuid::new_v4().to_string()],
+            )
+            .unwrap();
+        }
+        let mut store = Store::open(&path, None).unwrap();
+        assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len() as u32);
+        assert_eq!(store.list_categories().unwrap().len(), 1);
+        let list = store
+            .create_checklist(&shop_list("Groceries", "m"))
+            .unwrap();
+        store
+            .create_entry(&ChecklistEntry::new(list.id, "Milk", "a").unwrap())
+            .unwrap();
+        assert_eq!(store.list_entries(list.id).unwrap().len(), 1);
+    }
+
+    /// Rows of record types a device did not know were skipped on pull; the
+    /// migration that adds checklists pulls everything again.
+    #[test]
+    fn checklist_migration_resets_pull_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kirk.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            let previous = MIGRATIONS.len() - 1;
+            assert!(MIGRATIONS[previous].contains("CREATE TABLE checklists"));
+            for sql in &MIGRATIONS[..previous] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", previous as u32)
+                .unwrap();
+            put_state(&conn, STATE_SERVER_CURSOR, "42").unwrap();
+        }
+        let store = Store::open(&path, None).unwrap();
+        assert_eq!(store.server_cursor().unwrap().as_deref(), Some("0"));
+    }
+
+    #[test]
+    fn checklist_migration_on_a_new_database_stores_no_cursor() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(store.server_cursor().unwrap(), None);
     }
 
     #[test]

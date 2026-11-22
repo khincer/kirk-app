@@ -6,9 +6,12 @@ use serde_json::json;
 
 use super::dto::*;
 use super::error::ErrorCode;
-use super::seed::{DEFAULT_CATEGORIES, seed_default_categories};
+use super::seed::{DEFAULT_CATEGORIES, seed_default_categories, seed_needs_list};
 use super::service;
-use crate::core::domain::{ItemField, ItemFieldValue, OccurrenceField, OccurrenceState};
+use crate::core::domain::{
+    ChecklistEntryField, ChecklistKind, ItemField, ItemFieldValue, NEEDS_LIST_ID, NEEDS_LIST_NAME,
+    OccurrenceField, OccurrenceState,
+};
 use crate::core::hlc::Hlc;
 use crate::core::store::{RecordType, RemoteFieldValue, Store};
 
@@ -799,4 +802,460 @@ fn command_error_serializes_as_code_and_message() {
         serde_json::to_value(err).unwrap(),
         json!({"code": "not_found", "message": "missing"})
     );
+}
+
+// ----- checklists -----
+
+fn new_list(store: &mut Store, name: &str) -> ChecklistDto {
+    service::create_checklist(store, &ChecklistInput { name: name.into() }).unwrap()
+}
+
+fn add_entry(store: &mut Store, list: &str, text: &str) -> ChecklistEntryDto {
+    service::create_checklist_entry(store, list, text).unwrap()
+}
+
+fn entry_texts(store: &Store, list: &str) -> Vec<String> {
+    service::list_checklist_entries(store, list)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.text)
+        .collect()
+}
+
+fn ack_all(store: &mut Store) {
+    let ids: Vec<i64> = store
+        .outbox_batch(1000)
+        .unwrap()
+        .iter()
+        .map(|e| e.id)
+        .collect();
+    store.ack_outbox(&ids).unwrap();
+}
+
+#[test]
+fn checklist_commands_crud() {
+    let mut store = store();
+    let groceries = new_list(&mut store, "  Groceries ");
+    let hardware = new_list(&mut store, "Hardware");
+    assert_eq!(groceries.name, "Groceries");
+    assert_eq!(groceries.kind, ChecklistKindDto::Shop);
+    assert_eq!(groceries.open_count, 0);
+
+    let names = |store: &Store| -> Vec<String> {
+        service::list_checklists(store)
+            .unwrap()
+            .into_iter()
+            .map(|l| l.name)
+            .collect()
+    };
+    assert_eq!(names(&store), ["Groceries", "Hardware"]);
+
+    let milk = add_entry(&mut store, &groceries.id, "milk");
+    add_entry(&mut store, &groceries.id, "eggs");
+    service::set_checklist_entry_done(&mut store, &milk.id, true).unwrap();
+    let listed = service::list_checklists(&store).unwrap();
+    assert_eq!(listed[0].open_count, 1);
+
+    let renamed = service::rename_checklist(
+        &mut store,
+        &hardware.id,
+        &ChecklistInput {
+            name: " Tools ".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(renamed.name, "Tools");
+
+    // Move Tools before Groceries, then back after it.
+    let moved = service::reorder_checklist(&mut store, &hardware.id, None).unwrap();
+    assert!(moved.position < groceries.position);
+    assert_eq!(names(&store), ["Tools", "Groceries"]);
+    service::reorder_checklist(&mut store, &hardware.id, Some(&groceries.id)).unwrap();
+    assert_eq!(names(&store), ["Groceries", "Tools"]);
+
+    service::delete_checklist(&mut store, &groceries.id).unwrap();
+    assert_eq!(names(&store), ["Tools"]);
+    let err = service::rename_checklist(
+        &mut store,
+        &groceries.id,
+        &ChecklistInput { name: "x".into() },
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+    let err =
+        service::create_checklist(&mut store, &ChecklistInput { name: "  ".into() }).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Validation);
+}
+
+#[test]
+fn rename_and_delete_needs_list_are_rejected() {
+    let mut store = store();
+    let (needs, _) = service::get_needs_list(&mut store).unwrap();
+    assert_eq!(needs.kind, ChecklistKindDto::Needs);
+    assert_eq!(needs.id, NEEDS_LIST_ID.to_string());
+    let id = needs.id;
+
+    let err = service::rename_checklist(
+        &mut store,
+        &id,
+        &ChecklistInput {
+            name: "Mine".into(),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Validation);
+    assert_eq!(
+        service::delete_checklist(&mut store, &id).unwrap_err().code,
+        ErrorCode::Validation
+    );
+    assert_eq!(
+        service::reorder_checklist(&mut store, &id, None)
+            .unwrap_err()
+            .code,
+        ErrorCode::Validation
+    );
+    assert!(service::list_checklists(&store).unwrap().is_empty());
+    assert!(!store.get_checklist(NEEDS_LIST_ID).unwrap().unwrap().deleted);
+}
+
+#[test]
+fn get_needs_list_restores_a_tombstoned_list() {
+    let mut store = store();
+    service::get_needs_list(&mut store).unwrap();
+    store.soft_delete_checklist(NEEDS_LIST_ID).unwrap();
+    let (needs, _) = service::get_needs_list(&mut store).unwrap();
+    assert_eq!(needs.id, NEEDS_LIST_ID.to_string());
+    assert!(!store.get_checklist(NEEDS_LIST_ID).unwrap().unwrap().deleted);
+}
+
+#[test]
+fn blank_entry_text_is_validation_error() {
+    let mut store = store();
+    let list = new_list(&mut store, "Groceries");
+    let err = service::create_checklist_entry(&mut store, &list.id, "   ").unwrap_err();
+    assert_eq!(err.code, ErrorCode::Validation);
+    let milk = add_entry(&mut store, &list.id, " milk ");
+    assert_eq!(milk.text, "milk");
+    let err = service::update_checklist_entry_text(&mut store, &milk.id, "").unwrap_err();
+    assert_eq!(err.code, ErrorCode::Validation);
+    let updated = service::update_checklist_entry_text(&mut store, &milk.id, " oat milk ").unwrap();
+    assert_eq!(updated.text, "oat milk");
+}
+
+#[test]
+fn entry_in_deleted_checklist_is_not_found() {
+    let mut store = store();
+    let list = new_list(&mut store, "Groceries");
+    let milk = add_entry(&mut store, &list.id, "milk");
+    service::delete_checklist(&mut store, &list.id).unwrap();
+
+    let list_id = &list.id;
+    let entry_id = &milk.id;
+    let codes = [
+        service::list_checklist_entries(&store, list_id).map(|_| ()),
+        service::create_checklist_entry(&mut store, list_id, "x").map(|_| ()),
+        service::update_checklist_entry_text(&mut store, entry_id, "x").map(|_| ()),
+        service::set_checklist_entry_done(&mut store, entry_id, true).map(|_| ()),
+        service::reorder_checklist_entry(&mut store, entry_id, None).map(|_| ()),
+        service::delete_checklist_entry(&mut store, entry_id),
+        service::clear_done_checklist_entries(&mut store, list_id).map(|_| ()),
+    ]
+    .map(|r| r.unwrap_err().code);
+    assert!(codes.iter().all(|c| *c == ErrorCode::NotFound), "{codes:?}");
+}
+
+#[test]
+fn deleted_entry_is_not_found_and_not_listed() {
+    let mut store = store();
+    let list = new_list(&mut store, "Groceries");
+    let milk = add_entry(&mut store, &list.id, "milk");
+    service::delete_checklist_entry(&mut store, &milk.id).unwrap();
+    assert!(entry_texts(&store, &list.id).is_empty());
+    assert_eq!(
+        service::set_checklist_entry_done(&mut store, &milk.id, true)
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+}
+
+#[test]
+fn clear_done_tombstones_only_done_entries() {
+    let mut store = store();
+    let list = new_list(&mut store, "Groceries");
+    let milk = add_entry(&mut store, &list.id, "milk");
+    let eggs = add_entry(&mut store, &list.id, "eggs");
+    add_entry(&mut store, &list.id, "bread");
+    service::set_checklist_entry_done(&mut store, &milk.id, true).unwrap();
+    service::set_checklist_entry_done(&mut store, &eggs.id, true).unwrap();
+    ack_all(&mut store);
+
+    assert_eq!(
+        service::clear_done_checklist_entries(&mut store, &list.id).unwrap(),
+        2
+    );
+    assert_eq!(entry_texts(&store, &list.id), ["bread"]);
+    // One `deleted` field per cleared entry, nothing for the one left.
+    assert_eq!(store.outbox_batch(1000).unwrap().len(), 2);
+    assert_eq!(
+        service::clear_done_checklist_entries(&mut store, &list.id).unwrap(),
+        0
+    );
+}
+
+#[test]
+fn reorder_entry_to_first_and_between() {
+    let mut store = store();
+    let list = new_list(&mut store, "Groceries");
+    let a = add_entry(&mut store, &list.id, "a");
+    let b = add_entry(&mut store, &list.id, "b");
+    let c = add_entry(&mut store, &list.id, "c");
+    assert_eq!(entry_texts(&store, &list.id), ["a", "b", "c"]);
+
+    service::reorder_checklist_entry(&mut store, &c.id, None).unwrap();
+    assert_eq!(entry_texts(&store, &list.id), ["c", "a", "b"]);
+    service::reorder_checklist_entry(&mut store, &c.id, Some(&a.id)).unwrap();
+    assert_eq!(entry_texts(&store, &list.id), ["a", "c", "b"]);
+    service::reorder_checklist_entry(&mut store, &a.id, Some(&b.id)).unwrap();
+    assert_eq!(entry_texts(&store, &list.id), ["c", "b", "a"]);
+    // Dropping an entry after itself changes nothing.
+    service::reorder_checklist_entry(&mut store, &b.id, Some(&b.id)).unwrap();
+    assert_eq!(entry_texts(&store, &list.id), ["c", "b", "a"]);
+}
+
+/// Two devices appending offline can write the same key. Moving entries
+/// next to such a pair must not hand `between` two equal keys.
+#[test]
+fn duplicate_keys_reorder_between_them() {
+    let mut store = store();
+    let list = new_list(&mut store, "Groceries");
+    let a = add_entry(&mut store, &list.id, "a");
+    let b = add_entry(&mut store, &list.id, "b");
+    let c = add_entry(&mut store, &list.id, "c");
+    let d = add_entry(&mut store, &list.id, "d");
+    let mut set_position = |id: &str, position: &str| {
+        let mut entry = store
+            .get_entry(uuid::Uuid::parse_str(id).unwrap())
+            .unwrap()
+            .unwrap();
+        entry.position = position.into();
+        store.update_entry(&entry).unwrap();
+    };
+    // `a` and `b` share a key; `c` sits just above it, so a key merely
+    // "above the pair" would land after `c`.
+    set_position(&a.id, "U");
+    set_position(&b.id, "U");
+    set_position(&c.id, "UV");
+    set_position(&d.id, "z");
+    // Ties sort by id.
+    let pair = entry_texts(&store, &list.id)[..2].to_vec();
+    let (first, second) = (pair[0].clone(), pair[1].clone());
+    let id_of = |text: &str| {
+        if text == "a" {
+            a.id.clone()
+        } else {
+            b.id.clone()
+        }
+    };
+
+    // After the first twin: lands after the pair (they share one key) and
+    // before the next distinct neighbour.
+    service::reorder_checklist_entry(&mut store, &d.id, Some(&id_of(&first))).unwrap();
+    assert_eq!(
+        entry_texts(&store, &list.id),
+        [first.as_str(), second.as_str(), "d", "c"]
+    );
+    // After the second twin.
+    service::reorder_checklist_entry(&mut store, &d.id, None).unwrap();
+    service::reorder_checklist_entry(&mut store, &d.id, Some(&id_of(&second))).unwrap();
+    assert_eq!(
+        entry_texts(&store, &list.id),
+        [first.as_str(), second.as_str(), "d", "c"]
+    );
+    // One twin moved after the other.
+    service::reorder_checklist_entry(&mut store, &id_of(&first), Some(&id_of(&second))).unwrap();
+    assert_eq!(
+        entry_texts(&store, &list.id),
+        [second.as_str(), first.as_str(), "d", "c"]
+    );
+    // To the top, ahead of the pair.
+    service::reorder_checklist_entry(&mut store, &d.id, None).unwrap();
+    assert_eq!(entry_texts(&store, &list.id)[0], "d");
+}
+
+#[test]
+fn seed_needs_list_is_idempotent() {
+    let mut store = store();
+    assert!(seed_needs_list(&mut store).unwrap());
+    assert!(!seed_needs_list(&mut store).unwrap());
+    let list = store.get_checklist(NEEDS_LIST_ID).unwrap().unwrap();
+    assert_eq!(list.kind, ChecklistKind::Needs);
+    assert_eq!(list.name, NEEDS_LIST_NAME);
+    assert_eq!(list.position, "U");
+    // A tombstone is not recreated by the seed; get_needs_list restores it.
+    store.soft_delete_checklist(NEEDS_LIST_ID).unwrap();
+    assert!(!seed_needs_list(&mut store).unwrap());
+}
+
+#[test]
+fn conflict_title_uses_entry_text() {
+    let mut store = store();
+    let list = new_list(&mut store, "Groceries");
+    let milk = add_entry(&mut store, &list.id, "milk");
+    ack_all(&mut store);
+    service::update_checklist_entry_text(&mut store, &milk.id, "oat milk").unwrap();
+    let entry_id = uuid::Uuid::parse_str(&milk.id).unwrap();
+    store
+        .apply_remote(&[RemoteFieldValue {
+            record_type: RecordType::ChecklistEntry,
+            record_id: entry_id,
+            field: ChecklistEntryField::Text.as_str().into(),
+            value: json!("soy milk"),
+            rev: remote_rev(1),
+            server_seq: 1,
+        }])
+        .unwrap();
+
+    let conflicts = service::list_conflicts(&store).unwrap();
+    assert_eq!(conflicts.len(), 1);
+    let c = &conflicts[0];
+    assert_eq!(c.record_type, RecordTypeDto::ChecklistEntry);
+    assert_eq!(c.record_title, "oat milk");
+    assert_eq!(c.field_label, "Text");
+    assert_eq!(c.local_value, "oat milk");
+    assert_eq!(c.remote_value, "soy milk");
+    assert_eq!(
+        serde_json::to_value(c).unwrap()["recordType"],
+        json!("checklistEntry")
+    );
+}
+
+#[test]
+fn conflict_title_uses_list_name_and_needs_title() {
+    let mut store = store();
+    let list = new_list(&mut store, "Groceries");
+    service::get_needs_list(&mut store).unwrap();
+    ack_all(&mut store);
+    service::rename_checklist(
+        &mut store,
+        &list.id,
+        &ChecklistInput {
+            name: "Food".into(),
+        },
+    )
+    .unwrap();
+    let remote = |id: uuid::Uuid, value: serde_json::Value, n: i64| RemoteFieldValue {
+        record_type: RecordType::Checklist,
+        record_id: id,
+        field: "name".into(),
+        value,
+        rev: remote_rev(n),
+        server_seq: n,
+    };
+    // A needs-list name conflict can only come from a misbehaving peer.
+    let mut needs = store.get_checklist(NEEDS_LIST_ID).unwrap().unwrap();
+    needs.name = "local".into();
+    store.update_checklist(&needs).unwrap();
+    store
+        .apply_remote(&[
+            remote(uuid::Uuid::parse_str(&list.id).unwrap(), json!("Shops"), 1),
+            remote(NEEDS_LIST_ID, json!("remote"), 2),
+        ])
+        .unwrap();
+
+    let conflicts = service::list_conflicts(&store).unwrap();
+    let mut titles: Vec<&str> = conflicts.iter().map(|c| c.record_title.as_str()).collect();
+    titles.sort_unstable();
+    assert_eq!(titles, ["Food", "Needs"]);
+    assert!(conflicts.iter().all(|c| c.field_label == "Name"));
+    assert!(
+        conflicts
+            .iter()
+            .all(|c| serde_json::to_value(c).unwrap()["recordType"] == json!("checklist"))
+    );
+}
+
+#[test]
+fn checklist_conflict_values_are_readable() {
+    let mut store = store();
+    let list = new_list(&mut store, "Groceries");
+    let other = new_list(&mut store, "Hardware");
+    let milk = add_entry(&mut store, &list.id, "milk");
+    let eggs = add_entry(&mut store, &list.id, "eggs");
+    ack_all(&mut store);
+    service::set_checklist_entry_done(&mut store, &milk.id, true).unwrap();
+    service::delete_checklist_entry(&mut store, &eggs.id).unwrap();
+    service::delete_checklist(&mut store, &other.id).unwrap();
+    let id = |s: &str| uuid::Uuid::parse_str(s).unwrap();
+    let remote = |record_type, record_id, field: &str, n: i64| RemoteFieldValue {
+        record_type,
+        record_id,
+        field: field.into(),
+        value: json!(false),
+        rev: remote_rev(n),
+        server_seq: n,
+    };
+    store
+        .apply_remote(&[
+            remote(RecordType::ChecklistEntry, id(&milk.id), "done", 1),
+            remote(RecordType::ChecklistEntry, id(&eggs.id), "deleted", 2),
+            remote(RecordType::Checklist, id(&other.id), "deleted", 3),
+        ])
+        .unwrap();
+
+    let mut values: Vec<(String, String, String)> = service::list_conflicts(&store)
+        .unwrap()
+        .into_iter()
+        .map(|c| (c.field_label, c.local_value, c.remote_value))
+        .collect();
+    values.sort();
+    let row = |label: &str, local: &str, remote: &str| (label.into(), local.into(), remote.into());
+    assert_eq!(
+        values,
+        [
+            row("Deleted", "Deleted", "Not deleted"),
+            row("Deleted", "Deleted", "Not deleted"),
+            row("Done", "Done", "Not done"),
+        ]
+    );
+}
+
+/// Counts wake-ups: the reminder hook `AppState::mutate` calls after writes.
+#[derive(Default)]
+struct CountingReminders(std::sync::atomic::AtomicUsize);
+
+impl crate::notify::Reminders for CountingReminders {
+    fn wake(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn status(&self) -> crate::notify::NotificationStatus {
+        crate::notify::NotificationStatus::paused()
+    }
+}
+
+/// Opening the Needs page reads; only seeding or restoring the list writes
+/// and runs the local-edit hooks (sync, reminders).
+#[test]
+fn get_needs_list_runs_edit_hooks_only_when_it_writes() {
+    let store = std::sync::Arc::new(std::sync::Mutex::new(store()));
+    let reminders = std::sync::Arc::new(CountingReminders::default());
+    let state = super::AppState::new(store.clone(), None).with_reminders(reminders.clone());
+    let wakes = || reminders.0.load(std::sync::atomic::Ordering::SeqCst);
+
+    state.needs_list().unwrap();
+    assert_eq!(wakes(), 1, "seeding writes");
+    state.needs_list().unwrap();
+    assert_eq!(wakes(), 1, "a plain read");
+
+    store
+        .lock()
+        .unwrap()
+        .soft_delete_checklist(NEEDS_LIST_ID)
+        .unwrap();
+    let needs = state.needs_list().unwrap();
+    assert_eq!(needs.id, NEEDS_LIST_ID.to_string());
+    assert_eq!(wakes(), 2, "restoring writes");
+    state.needs_list().unwrap();
+    assert_eq!(wakes(), 2);
 }

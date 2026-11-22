@@ -143,6 +143,46 @@ pub enum RecordTypeDto {
     Category,
     /// The done state of one occurrence of a recurring item.
     Occurrence,
+    /// A shopping list or the Needs list.
+    Checklist,
+    /// One entry of a checklist.
+    ChecklistEntry,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChecklistKindDto {
+    Shop,
+    Needs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChecklistDto {
+    pub id: String,
+    pub kind: ChecklistKindDto,
+    /// For the Needs list this is the stored constant; the UI shows its own
+    /// title.
+    pub name: String,
+    pub position: String,
+    /// Entries not done yet.
+    pub open_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChecklistInput {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChecklistEntryDto {
+    pub id: String,
+    pub checklist_id: String,
+    pub text: String,
+    pub done: bool,
+    pub position: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -69,10 +69,28 @@ export interface CategoryInput {
   defaultTimeMode: TimeMode;
 }
 
+export type ChecklistKind = "shop" | "needs";
+
+export interface Checklist {
+  id: string;
+  kind: ChecklistKind;
+  name: string;
+  position: string;
+  openCount: number;
+}
+
+export interface ChecklistEntry {
+  id: string;
+  checklistId: string;
+  text: string;
+  done: boolean;
+  position: string;
+}
+
 export interface Conflict {
   id: number;
   /** `occurrence`: the done state of one occurrence of a repeating item. */
-  recordType: "item" | "category" | "occurrence";
+  recordType: "item" | "category" | "occurrence" | "checklist" | "checklistEntry";
   recordId: string;
   recordTitle: string;
   fieldLabel: string;
@@ -269,6 +287,22 @@ export interface OrganizerApi {
   createCategory(input: CategoryInput): Promise<Category>;
   updateCategory(id: string, input: CategoryInput): Promise<Category>;
   deleteCategory(id: string): Promise<void>;
+  listChecklists(): Promise<Checklist[]>;
+  createChecklist(name: string): Promise<Checklist>;
+  renameChecklist(id: string, name: string): Promise<Checklist>;
+  deleteChecklist(id: string): Promise<void>;
+  /** Moves the list after `afterId`, or to the top when `null`. */
+  reorderChecklist(id: string, afterId: string | null): Promise<Checklist>;
+  getNeedsList(): Promise<Checklist>;
+  listEntries(checklistId: string): Promise<ChecklistEntry[]>;
+  createEntry(checklistId: string, text: string): Promise<ChecklistEntry>;
+  updateEntryText(id: string, text: string): Promise<ChecklistEntry>;
+  setEntryDone(id: string, done: boolean): Promise<ChecklistEntry>;
+  /** Moves the entry after `afterId`, or to the top when `null`. */
+  reorderEntry(id: string, afterId: string | null): Promise<ChecklistEntry>;
+  deleteEntry(id: string): Promise<void>;
+  /** Deletes the done entries of a list and returns how many were removed. */
+  clearDoneEntries(checklistId: string): Promise<number>;
   listConflicts(): Promise<Conflict[]>;
   resolveConflict(id: number, keep: ConflictKeep): Promise<void>;
 

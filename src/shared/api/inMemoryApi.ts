@@ -7,6 +7,9 @@ import {
   ApiError,
   type Capabilities,
   type Category,
+  type Checklist,
+  type ChecklistEntry,
+  type ChecklistKind,
   type CategoryInput,
   type Conflict,
   type ConflictKeep,
@@ -44,8 +47,29 @@ interface StoredConflict {
   apply: (keep: ConflictKeep) => void;
 }
 
+/** A stored list; its position is its index in `InMemoryState.checklists`. */
+export interface StoredChecklist {
+  id: string;
+  kind: ChecklistKind;
+  name: string;
+}
+
+/** A stored entry; its position is its index among the entries of its list. */
+export interface StoredEntry {
+  id: string;
+  checklistId: string;
+  text: string;
+  done: boolean;
+}
+
+/** Same id as the Rust core's `NEEDS_LIST_ID`. */
+export const NEEDS_LIST_ID = "6e656564-7300-4000-8000-000000000001";
+
 export interface InMemoryState {
   categories: Category[];
+  /** Absent means none yet; the needs list is added on creation. */
+  checklists?: StoredChecklist[];
+  entries?: StoredEntry[];
   items: StoredItem[];
   conflicts: StoredConflict[];
 }
@@ -164,6 +188,73 @@ export function createInMemoryApi(options: InMemoryOptions = {}): InMemoryApi {
     : { categories: [], items: [], conflicts: [] };
 
   const nowIso = () => now().toISOString();
+
+  // ----- checklists: array order is the display order -----
+  function ensureNeedsList() {
+    state.checklists ??= [];
+    state.entries ??= [];
+    if (!state.checklists.some((l) => l.id === NEEDS_LIST_ID)) {
+      state.checklists.unshift({ id: NEEDS_LIST_ID, kind: "needs", name: "Needs" });
+    }
+  }
+  ensureNeedsList();
+  const lists = () => state.checklists!;
+  const allEntries = () => state.entries!;
+  const pos = (index: number) => String(index).padStart(6, "0");
+
+  function listDto(list: StoredChecklist): Checklist {
+    return {
+      ...list,
+      position: pos(lists().indexOf(list)),
+      openCount: allEntries().filter((e) => e.checklistId === list.id && !e.done).length,
+    };
+  }
+
+  function entriesOf(checklistId: string): StoredEntry[] {
+    return allEntries().filter((e) => e.checklistId === checklistId);
+  }
+
+  function entryDto(entry: StoredEntry): ChecklistEntry {
+    return { ...entry, position: pos(entriesOf(entry.checklistId).indexOf(entry)) };
+  }
+
+  function liveList(id: string): StoredChecklist {
+    const list = lists().find((l) => l.id === id);
+    if (!list) throw new ApiError("not_found", `checklist not found: ${id}`);
+    return list;
+  }
+
+  function liveEntry(id: string): StoredEntry {
+    const entry = allEntries().find((e) => e.id === id);
+    if (!entry) throw new ApiError("not_found", `checklist entry not found: ${id}`);
+    return entry;
+  }
+
+  function shopList(id: string): StoredChecklist {
+    const list = liveList(id);
+    if (list.kind === "needs") validation("the needs list cannot be renamed, deleted or reordered");
+    return list;
+  }
+
+  function nonBlank(value: string, what: string): string {
+    const trimmed = value.trim();
+    if (!trimmed) validation(`${what} must not be empty`);
+    return trimmed;
+  }
+
+  /** Moves `item` right after `afterId` (or first when null) within `group`. */
+  function moveWithin<T extends { id: string }>(all: T[], group: T[], item: T, afterId: string | null) {
+    if (afterId !== null && (afterId === item.id || !group.some((g) => g.id === afterId))) {
+      throw new ApiError("not_found", `reorder anchor not found: ${afterId}`);
+    }
+    all.splice(all.indexOf(item), 1);
+    if (afterId === null) {
+      const first = group.find((g) => g.id !== item.id);
+      all.splice(first ? all.indexOf(first) : all.length, 0, item);
+    } else {
+      all.splice(all.findIndex((g) => g.id === afterId) + 1, 0, item);
+    }
+  }
   /** Occurrences of repeating items marked done, as `itemId/YYYY-MM-DD`. */
   const done = new Set<string>();
   const doneKey = (item: StoredItem, at: string) => `${item.id}/${occurrenceDate(item, at, zone())}`;
@@ -253,6 +344,9 @@ export function createInMemoryApi(options: InMemoryOptions = {}): InMemoryApi {
   function wipe() {
     state.items = [];
     state.categories = [];
+    state.checklists = [];
+    state.entries = [];
+    ensureNeedsList();
     state.conflicts = [];
     done.clear();
     pending.clear();
@@ -560,6 +654,92 @@ export function createInMemoryApi(options: InMemoryOptions = {}): InMemoryApi {
       liveCategory(id);
       state.categories = state.categories.filter((c) => c.id !== id);
       touched(id);
+    },
+
+    async listChecklists() {
+      return lists()
+        .filter((l) => l.kind === "shop")
+        .map(listDto);
+    },
+
+    async createChecklist(name) {
+      const list: StoredChecklist = { id: newId(), kind: "shop", name: nonBlank(name, "list name") };
+      lists().push(list);
+      touched(list.id);
+      return listDto(list);
+    },
+
+    async renameChecklist(id, name) {
+      const list = shopList(id);
+      list.name = nonBlank(name, "list name");
+      touched(id);
+      return listDto(list);
+    },
+
+    async deleteChecklist(id) {
+      const list = shopList(id);
+      state.checklists = lists().filter((l) => l !== list);
+      state.entries = allEntries().filter((e) => e.checklistId !== id);
+      touched(id);
+    },
+
+    async reorderChecklist(id, afterId) {
+      const list = shopList(id);
+      moveWithin(lists(), lists(), list, afterId);
+      touched(id);
+      return listDto(list);
+    },
+
+    async getNeedsList() {
+      return listDto(liveList(NEEDS_LIST_ID));
+    },
+
+    async listEntries(checklistId) {
+      liveList(checklistId);
+      return entriesOf(checklistId).map(entryDto);
+    },
+
+    async createEntry(checklistId, text) {
+      liveList(checklistId);
+      const entry: StoredEntry = { id: newId(), checklistId, text: nonBlank(text, "entry text"), done: false };
+      allEntries().push(entry);
+      touched(entry.id);
+      return entryDto(entry);
+    },
+
+    async updateEntryText(id, text) {
+      const entry = liveEntry(id);
+      entry.text = nonBlank(text, "entry text");
+      touched(id);
+      return entryDto(entry);
+    },
+
+    async setEntryDone(id, isDone) {
+      const entry = liveEntry(id);
+      entry.done = isDone;
+      touched(id);
+      return entryDto(entry);
+    },
+
+    async reorderEntry(id, afterId) {
+      const entry = liveEntry(id);
+      moveWithin(allEntries(), entriesOf(entry.checklistId), entry, afterId);
+      touched(id);
+      return entryDto(entry);
+    },
+
+    async deleteEntry(id) {
+      const entry = liveEntry(id);
+      state.entries = allEntries().filter((e) => e !== entry);
+      touched(id);
+    },
+
+    async clearDoneEntries(checklistId) {
+      liveList(checklistId);
+      const removed = entriesOf(checklistId).filter((e) => e.done);
+      state.entries = allEntries().filter((e) => !removed.includes(e));
+      removed.forEach((e) => touched(e.id));
+      return removed.length;
     },
 
     async listConflicts() {
@@ -906,9 +1086,23 @@ export function demoSeed({ today, zone, newId: id }: SeedContext): InMemoryState
     }),
     item("Send the tax form", -3, "12:00", { completed: true }),
   ];
+  const supermarket: StoredChecklist = { id: id(), kind: "shop", name: "Supermarket" };
+  const entry = (text: string, done = false): StoredEntry => ({
+    id: id(),
+    checklistId: supermarket.id,
+    text,
+    done,
+  });
   return {
     categories,
     items,
+    checklists: [{ id: NEEDS_LIST_ID, kind: "needs", name: "Needs" }, supermarket],
+    entries: [
+      entry("Milk"),
+      entry("Bread"),
+      entry("Coffee", true),
+      { id: id(), checklistId: NEEDS_LIST_ID, text: "New phone charger", done: false },
+    ],
     conflicts: [
       itemTextConflict(1, dentist, "notes", "Bring the insurance card and the X-rays"),
       itemDateConflict(2, electricity, { localDate: addDays(today, 2), localTime: "09:00" }, zone),

@@ -2226,7 +2226,6 @@ p {
     margin: 0;
     padding: 0;
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
   }
   .mobile-nav a {
     position: relative;
@@ -2234,9 +2233,13 @@ p {
     justify-items: center;
     gap: 3px;
     min-height: 48px;
-    padding: 4px 2px;
+    padding: 4px 0;
     color: var(--muted);
-    font-size: 12px;
+    font-size: 10px;
+    letter-spacing: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    max-width: 100%;
     text-decoration: none;
     border-radius: var(--radius);
   }
@@ -2294,4 +2297,104 @@ p {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* ----- shopping and needs ----- */
+
+.add-entry {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+  padding-bottom: 16px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.add-entry .field {
+  flex: 1 1 auto;
+}
+
+.checklist-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 12px;
+}
+
+.task .icon-button {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-color: transparent;
+  background: none;
+}
+
+.list-manage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+.list-index {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.list-index li {
+  border-bottom: 1px solid var(--line);
+}
+
+.list-index li:last-child {
+  border: 0;
+}
+
+.list-index a {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  color: var(--text);
+  text-decoration: none;
+  font-weight: 650;
+  font-size: 14px;
+}
+
+.list-index-count {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.entry-text {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 0;
+  min-height: 44px;
+  text-align: left;
+  color: inherit;
+  font-family: inherit;
+  cursor: pointer;
+  align-content: center;
+  overflow-wrap: anywhere;
+}
+
+.task.is-editing {
+  align-items: flex-start;
+}
+
+.entry-edit {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }

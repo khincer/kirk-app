@@ -133,7 +133,7 @@ fn users_only_see_and_write_their_own_rows() {
 
     // Bob pulls nothing of Alice's.
     let bob_transport = env.transport(&bob);
-    assert!(bob_transport.pull(0, 1000).unwrap().is_empty());
+    assert!(bob_transport.pull(0, 1000).unwrap().values.is_empty());
     let mut bob_device = Store::open_in_memory().unwrap();
     SyncEngine::default()
         .sync_once(&mut bob_device, &bob_transport)
@@ -154,7 +154,7 @@ fn users_only_see_and_write_their_own_rows() {
     let outcome = bob_transport.push(&[attack]).unwrap();
     assert_eq!(outcome.rejected.len(), 1);
 
-    let alice_rows = env.transport(&alice).pull(0, 1000).unwrap();
+    let alice_rows = env.transport(&alice).pull(0, 1000).unwrap().values;
     assert_eq!(alice_rows.len(), ItemField::ALL.len());
     let title = alice_rows.iter().find(|r| r.field == "title").unwrap();
     assert_eq!(
@@ -271,7 +271,7 @@ fn completed_occurrences_sync_as_their_own_records_and_converge() {
         assert!(device.list_conflicts().unwrap().is_empty());
         assert_eq!(device.pending_outbox_count().unwrap(), 0);
     }
-    let rows = transport.pull(0, 1000).unwrap();
+    let rows = transport.pull(0, 1000).unwrap().values;
     let occurrence_rows = rows
         .iter()
         .filter(|r| r.record_type == RecordType::Occurrence)
@@ -299,7 +299,7 @@ fn stale_push_is_rejected_and_retry_is_idempotent() {
     // Retrying the same change (lost response) is accepted again, no-op.
     let retry = transport.push(&batch).unwrap();
     assert_eq!(retry.accepted, first.accepted);
-    let rows = transport.pull(0, 1000).unwrap();
+    let rows = transport.pull(0, 1000).unwrap().values;
     assert_eq!(rows.len(), ItemField::ALL.len(), "retry wrote nothing new");
 
     // A change based on the old revision is stale.
@@ -322,6 +322,7 @@ fn stale_push_is_rejected_and_retry_is_idempotent() {
     let title = transport
         .pull(0, 1000)
         .unwrap()
+        .values
         .into_iter()
         .find(|r| r.field == "title")
         .unwrap();

@@ -31,6 +31,8 @@ Record types (`record_type`, checked by the server):
 | `item`       | `kind`, `title`, `notes`, `category_id`, `starts_at`, `time_zone`, `time_mode`, `recurrence`, `completed`, `deleted` |
 | `category`   | `name`, `default_time_mode`, `deleted`                                     |
 | `occurrence` | `item_id`, `occurrence_date`, `completed`, `deleted`                       |
+| `checklist`  | `kind`, `name`, `position`, `deleted`                                      |
+| `checklist_entry` | `checklist_id`, `text`, `done`, `position`, `deleted`                 |
 
 An `occurrence` record is the done state of **one occurrence** of a repeating
 item. Its id is a UUID v5 of the item id and the occurrence date
@@ -45,9 +47,20 @@ when seen from another zone, but keeps its date. Deleting an item tombstones
 its occurrence records in the same transaction. On a repeating item the item's
 own `completed` means the whole series has ended.
 
+A `checklist` is a shopping list (`kind = "shop"`) or the single Needs list
+(`kind = "needs"`, fixed id). A `checklist_entry` belongs to one checklist
+through `checklist_id`. `name` and `text` are never blank. `position` is a
+fractional sort key (`core/position.rs`); keys created by a device carry two
+random digits, so two devices appending offline practically never write the
+same key, and reordering next to equal keys skips them. Neither type has
+dates, times, recurrence or notifications. Deleting a checklist tombstones
+the checklist only; its entries are hidden with it. Merge rules: see
+[Checklists and their entries](#checklists-and-their-entries).
+
 Migrations: `supabase/migrations/*_sync_schema.sql`,
 `supabase/migrations/*_close_direct_write_bypass.sql`,
-`supabase/migrations/*_occurrence_record_type.sql`.
+`supabase/migrations/*_occurrence_record_type.sql`,
+`supabase/migrations/*_checklist_record_types.sql`.
 SQL tests: `supabase/tests/*.test.sql` (`supabase test db`).
 
 ## Push: compare-and-set per field
@@ -82,6 +95,18 @@ one SQLite transaction that also advances the stored cursor, so a crash never
 skips or half-applies a page. Records that arrive split across pages are held
 in `remote_staging` until every field is present.
 
+Rows of record types this build does not know (written by a newer client)
+are skipped, but still advance the cursor. The short-page stop counts the
+rows the server returned (`PulledBatch::raw_count`), not the rows kept, so a
+page made only of unknown rows does not end the pull early.
+
+**A local migration that adds a record type resets the pull cursor to 0.**
+Rows of that type were skipped by the older build and the cursor already
+moved past them, so they would otherwise never arrive. Pulling everything
+again is idempotent: values whose revision is already the base are skipped
+(rule 1), and pending local changes are matched or merged as on any pull. The
+SQLite migration that added `checklist` and `checklist_entry` does this.
+
 ## Applying remote values (`Store::apply_remote`)
 
 For each remote field with revision `R`:
@@ -103,6 +128,50 @@ remotely opens a delete-vs-edit conflict that holds the delete.
 
 Every remote revision also advances the local clock (`HlcClock::receive`), so
 later local edits sort after anything already seen.
+
+Pull/push window: rule 4, the pending-delete check after the rules, and the
+checklist rules below only see what is pending **at pull time**. If device A pulls, device B then pushes an edit of
+another field, and A pushes its delete (accepted, since `deleted` itself did
+not change on the server), the delete is no longer pending when A pulls B's
+edit, and B applies the delete as a plain value. The delete wins without a
+conflict. This holds for every record type, items included.
+
+### Checklists and their entries
+
+Checklists and entries never open delete-vs-edit conflicts ("never lose
+data, never nag"). Where a tombstone meets a concurrent edit, the tombstone
+loses: the device writes `deleted = false` as a new local edit (fresh
+revision, queued for push), so every device ends up with the record alive.
+
+1. **Entry tombstone vs edit, remote delete.** A remote `deleted = true` on an
+   entry with pending local edits of other fields restores the entry. The
+   remote revision becomes the base for `deleted`.
+2. **Entry tombstone vs edit, local delete.** A pending local delete of an
+   entry whose other fields changed remotely: the remote edit is applied and
+   the entry restored. (E.g. one device clears done entries while the other
+   unticks one: the entry stays, unticked.)
+3. **Restore-parent.** After the whole batch is applied, a tombstoned
+   checklist holding a live entry that the batch created or edited is
+   restored, but only when the entry change is concurrent with or newer than
+   the delete: the delete is still a pending local change, or the entry's
+   revision is newer than the checklist's `deleted` revision. An entry the
+   deleting device had already seen is older than the delete, so a device
+   pulling both (e.g. a fresh install) keeps the list deleted.
+   Remaining window: if the deleting device pushed its delete without having
+   pulled an entry created earlier in wall time on another device, that
+   entry's revision is older than the delete and it stays hidden with the
+   list.
+4. **Remote checklist delete vs local entry changes.** A remote
+   `deleted = true` on a checklist restores it when any of its **locally
+   live** entries has pending changes. Pending changes of entries that are
+   tombstoned locally (e.g. a local "clear done") do not count, so the
+   outcome does not depend on which device syncs first.
+5. **Delete vs rename.** A checklist deleted on one side while the other only
+   edited the checklist itself (its name or position) stays deleted, with no
+   conflict; the rename is lost.
+6. **Same field.** Concurrent edits of the same field (two renames, two text
+   edits, done vs not done, two reorders) are ordinary field conflicts
+   (rule 3 above) and show in Sync review.
 
 ## Conflicts and the rejected-entry rule
 

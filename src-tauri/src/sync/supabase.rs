@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use uuid::Uuid;
 
-use super::transport::{ChangeKey, PushOutcome, SyncTransport};
+use super::transport::{ChangeKey, PulledBatch, PushOutcome, SyncTransport};
 use super::{SyncError, SyncResult};
 use crate::core::hlc::Hlc;
 use crate::core::store::{PushChange, RecordType, RemoteFieldValue};
@@ -230,7 +230,7 @@ impl SyncTransport for SupabaseTransport {
         })
     }
 
-    fn pull(&self, cursor: i64, limit: usize) -> SyncResult<Vec<RemoteFieldValue>> {
+    fn pull(&self, cursor: i64, limit: usize) -> SyncResult<PulledBatch> {
         let url = format!("{}/rest/v1/field_values", self.base_url);
         let request = self.http.get(url).query(&[
             ("select", PULL_COLUMNS.to_owned()),
@@ -239,19 +239,34 @@ impl SyncTransport for SupabaseTransport {
             ("limit", limit.to_string()),
         ]);
         let rows: Vec<WireRow> = check(self.authorized(request).send()?, Api::Data)?.json()?;
-        rows.into_iter()
-            .map(|row| {
-                Ok(RemoteFieldValue {
-                    record_type: record_type(&row.record_type)?,
-                    record_id: row.record_id,
-                    field: row.field,
-                    value: row.value,
-                    rev: hlc(&row.rev)?,
-                    server_seq: row.server_seq,
-                })
-            })
-            .collect()
+        into_batch(rows)
     }
+}
+
+/// Keeps the rows of known record types; the rest are skipped (a newer
+/// client may sync types this build does not know) but still advance
+/// `max_seq`.
+fn into_batch(rows: Vec<WireRow>) -> SyncResult<PulledBatch> {
+    let mut batch = PulledBatch {
+        raw_count: rows.len(),
+        ..PulledBatch::default()
+    };
+    for row in rows {
+        batch.max_seq = batch.max_seq.max(Some(row.server_seq));
+        let Some(record_type) = RecordType::parse(&row.record_type) else {
+            eprintln!("skipping unknown record type {:?}", row.record_type);
+            continue;
+        };
+        batch.values.push(RemoteFieldValue {
+            record_type,
+            record_id: row.record_id,
+            field: row.field,
+            value: row.value,
+            rev: hlc(&row.rev)?,
+            server_seq: row.server_seq,
+        });
+    }
+    Ok(batch)
 }
 
 impl super::TokenTransport for SupabaseTransport {
@@ -263,6 +278,28 @@ impl super::TokenTransport for SupabaseTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_record_type_rows_are_skipped() {
+        let row = |record_type: &str, seq: i64| WireRow {
+            record_type: record_type.into(),
+            record_id: Uuid::nil(),
+            field: "title".into(),
+            value: Json::Null,
+            rev: Hlc {
+                wall_ms: 1,
+                counter: 0,
+                node: "n".into(),
+            }
+            .to_sortable_string(),
+            server_seq: seq,
+        };
+
+        let batch = into_batch(vec![row("item", 5), row("widget", 6)]).unwrap();
+
+        assert_eq!(batch.values.len(), 1);
+        assert_eq!(batch.max_seq, Some(6));
+    }
 
     #[test]
     fn auth_api_errors_are_classified() {
