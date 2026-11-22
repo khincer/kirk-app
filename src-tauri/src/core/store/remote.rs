@@ -112,10 +112,11 @@ impl Store {
     /// edit (fresh revision, queued for push):
     /// - an entry deleted remotely while it has pending local edits, or
     ///   deleted locally (pending) while the remote edited it, is restored;
-    /// - a checklist deleted remotely while any of its entries has pending
-    ///   changes is restored;
+    /// - a checklist deleted remotely while any of its live entries has
+    ///   pending changes is restored;
     /// - once the whole batch is applied, a tombstoned checklist holding a
-    ///   live entry that the batch created or edited is restored.
+    ///   live entry that the batch created or edited concurrently with (or
+    ///   after) the delete is restored (see `restore_parents_of`).
     ///
     /// A checklist deleted on one side while the other only edited the
     /// checklist itself stays deleted.
@@ -730,12 +731,13 @@ impl LocalWrites<'_> {
     }
 }
 
-/// Whether any entry of checklist `id` has pending outbox rows.
+/// Whether any locally live entry of checklist `id` has pending outbox
+/// rows. Tombstoned entries (e.g. cleared done ones) never hold the list.
 fn entries_pending(tx: &Connection, id: Uuid) -> StoreResult<bool> {
     Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM outbox o
                         JOIN checklist_entries e ON e.id = o.record_id
-                        WHERE e.checklist_id = ?1)",
+                        WHERE e.checklist_id = ?1 AND e.deleted = 0)",
         [id.to_string()],
         |r| r.get(0),
     )?)

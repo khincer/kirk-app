@@ -775,6 +775,38 @@ mod tests {
         assert_converged(&a, &b, list.id, &[milk.id, eggs.id, bread.id]);
     }
 
+    fn assert_list_deleted_on_both(a: &Store, b: &Store, list: uuid::Uuid) {
+        for store in [a, b] {
+            assert!(store.get_checklist(list).unwrap().unwrap().deleted);
+        }
+    }
+
+    #[test]
+    fn delete_list_vs_clear_done_keeps_list_deleted() {
+        let server = MemoryTransport::new();
+        let (mut a, mut b, list, milk, eggs) = two_devices_with_list(&server);
+        a.soft_delete_checklist(list.id).unwrap();
+        b.soft_delete_entry(milk.id).unwrap();
+
+        sync_alternating(&mut a, &mut b, &server);
+
+        assert_list_deleted_on_both(&a, &b, list.id);
+        assert_converged(&a, &b, list.id, &[milk.id, eggs.id]);
+    }
+
+    #[test]
+    fn delete_list_vs_clear_done_keeps_list_deleted_when_clear_syncs_first() {
+        let server = MemoryTransport::new();
+        let (mut a, mut b, list, milk, eggs) = two_devices_with_list(&server);
+        a.soft_delete_checklist(list.id).unwrap();
+        b.soft_delete_entry(milk.id).unwrap();
+
+        sync_alternating(&mut b, &mut a, &server);
+
+        assert_list_deleted_on_both(&a, &b, list.id);
+        assert_converged(&a, &b, list.id, &[milk.id, eggs.id]);
+    }
+
     #[test]
     fn fresh_device_does_not_restore_a_deleted_list() {
         let server = MemoryTransport::new();
