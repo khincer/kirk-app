@@ -899,17 +899,20 @@ impl Store {
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        // A conflict of a record type this build does not know (stored by a
+        // newer build) is not shown here.
         rows.into_iter()
-            .map(|(id, record_type, record_id, field, detail)| {
-                Ok(StoredConflict {
-                    id,
-                    record_type: RecordType::parse(&record_type).ok_or_else(|| {
-                        conversion_error(1, format!("unknown record type {record_type}"))
-                    })?,
-                    record_id: parse_uuid(2, &record_id)?,
-                    field,
-                    conflict: serde_json::from_str(&detail)?,
-                })
+            .filter_map(|(id, record_type, record_id, field, detail)| {
+                let record_type = RecordType::parse(&record_type)?;
+                Some((|| -> StoreResult<StoredConflict> {
+                    Ok(StoredConflict {
+                        id,
+                        record_type,
+                        record_id: parse_uuid(2, &record_id)?,
+                        field,
+                        conflict: serde_json::from_str(&detail)?,
+                    })
+                })())
             })
             .collect()
     }

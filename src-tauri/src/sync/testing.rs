@@ -11,9 +11,9 @@ use super::auth::{AuthApi, Session};
 use super::authed::TokenTransport;
 use super::clock::Clock;
 use super::memory::MemoryTransport;
-use super::transport::{PushOutcome, SyncTransport};
+use super::transport::{PulledBatch, PushOutcome, SyncTransport};
 use super::{SyncError, SyncResult};
-use crate::core::store::{PushChange, RemoteFieldValue};
+use crate::core::store::PushChange;
 
 pub const TOKEN_TTL_SECS: i64 = 3600;
 
@@ -216,7 +216,7 @@ impl SyncTransport for FakeConnection {
         self.server.rows_for(&self.token)?.push(changes)
     }
 
-    fn pull(&self, cursor: i64, limit: usize) -> SyncResult<Vec<RemoteFieldValue>> {
+    fn pull(&self, cursor: i64, limit: usize) -> SyncResult<PulledBatch> {
         self.server.rows_for(&self.token)?.pull(cursor, limit)
     }
 }

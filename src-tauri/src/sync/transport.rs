@@ -35,11 +35,22 @@ pub struct PushOutcome {
     pub rejected: Vec<ChangeKey>,
 }
 
+/// One pulled page. `values` holds only the rows this client understands;
+/// `max_seq` is the highest `server_seq` among all rows returned, known or
+/// not, so the cursor moves past record types added by newer clients.
+/// `None` means the server had nothing after the cursor.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PulledBatch {
+    pub values: Vec<RemoteFieldValue>,
+    pub max_seq: Option<i64>,
+}
+
 pub trait SyncTransport {
     /// Pushes field changes with per-field compare-and-set on `base_rev`.
     fn push(&self, changes: &[PushChange]) -> SyncResult<PushOutcome>;
 
-    /// Returns up to `limit` field values with `server_seq > cursor`,
-    /// ordered by `server_seq`.
-    fn pull(&self, cursor: i64, limit: usize) -> SyncResult<Vec<RemoteFieldValue>>;
+    /// Returns up to `limit` rows with `server_seq > cursor`, ordered by
+    /// `server_seq`. Rows of unknown record types are dropped from `values`
+    /// but still count towards `max_seq`.
+    fn pull(&self, cursor: i64, limit: usize) -> SyncResult<PulledBatch>;
 }

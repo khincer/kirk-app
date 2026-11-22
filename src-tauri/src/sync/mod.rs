@@ -35,7 +35,7 @@ pub use secrets::KeyringBlob;
 pub use secrets::{MemorySecretStore, SecretError, SecretStore, StoredSession, VaultSecretStore};
 pub use session::{Identity, Restore, SessionManager};
 pub use supabase::SupabaseTransport;
-pub use transport::{ChangeKey, PushOutcome, SyncTransport};
+pub use transport::{ChangeKey, PulledBatch, PushOutcome, SyncTransport};
 
 use crate::core::store::StoreError;
 

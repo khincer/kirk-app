@@ -74,6 +74,18 @@ pub enum ConflictChoice {
 const DELETED: &str = "deleted";
 
 impl Store {
+    /// Moves the server cursor forward to `seq`; it never moves back.
+    /// Used to step past pulled rows that were not applied (unknown types).
+    pub fn advance_server_cursor(&mut self, seq: i64) -> StoreResult<()> {
+        let current = get_state(&self.conn, STATE_SERVER_CURSOR)?
+            .and_then(|c| c.parse::<i64>().ok())
+            .unwrap_or(0);
+        if seq > current {
+            put_state(&self.conn, STATE_SERVER_CURSOR, &seq.to_string())?;
+        }
+        Ok(())
+    }
+
     /// Applies remote values (one or more pull pages) and advances the server
     /// cursor to the highest `server_seq` seen, all in one transaction.
     ///
@@ -1166,6 +1178,21 @@ mod tests {
             batch[0].base_rev.as_ref(),
             item.revs.get(ItemField::Deleted)
         );
+    }
+
+    #[test]
+    fn list_conflicts_skips_unknown_record_types() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO conflicts (record_type, record_id, field, detail, created_at)
+                 VALUES ('widget', ?1, 'title', '{}', '2026-01-01T00:00:00.000Z')",
+                [Uuid::new_v4().to_string()],
+            )
+            .unwrap();
+
+        assert!(store.list_conflicts().unwrap().is_empty());
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard};
 use serde_json::Value as Json;
 use uuid::Uuid;
 
-use super::transport::{ChangeKey, PushOutcome, SyncTransport};
+use super::transport::{ChangeKey, PulledBatch, PushOutcome, SyncTransport};
 use super::{SyncError, SyncResult};
 use crate::core::hlc::Hlc;
 use crate::core::store::{PushChange, RecordType, RemoteFieldValue};
@@ -113,7 +113,7 @@ impl SyncTransport for MemoryTransport {
         Ok(outcome)
     }
 
-    fn pull(&self, cursor: i64, limit: usize) -> SyncResult<Vec<RemoteFieldValue>> {
+    fn pull(&self, cursor: i64, limit: usize) -> SyncResult<PulledBatch> {
         let mut state = self.state();
         state.pull_calls.push((cursor, limit));
         let mut rows: Vec<RemoteFieldValue> = state
@@ -131,6 +131,9 @@ impl SyncTransport for MemoryTransport {
             .collect();
         rows.sort_by_key(|r| r.server_seq);
         rows.truncate(limit);
-        Ok(rows)
+        Ok(PulledBatch {
+            max_seq: rows.last().map(|r| r.server_seq),
+            values: rows,
+        })
     }
 }

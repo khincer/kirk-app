@@ -5,8 +5,8 @@ use std::cell::RefCell;
 
 use super::SyncResult;
 use super::session::SessionManager;
-use super::transport::{PushOutcome, SyncTransport};
-use crate::core::store::{PushChange, RemoteFieldValue};
+use super::transport::{PulledBatch, PushOutcome, SyncTransport};
+use crate::core::store::PushChange;
 
 /// A transport whose bearer token can be swapped between calls.
 pub trait TokenTransport: SyncTransport + Send {
@@ -18,7 +18,7 @@ impl SyncTransport for Box<dyn TokenTransport> {
         (**self).push(changes)
     }
 
-    fn pull(&self, cursor: i64, limit: usize) -> SyncResult<Vec<RemoteFieldValue>> {
+    fn pull(&self, cursor: i64, limit: usize) -> SyncResult<PulledBatch> {
         (**self).pull(cursor, limit)
     }
 }
@@ -64,7 +64,7 @@ impl<T: TokenTransport> SyncTransport for AuthedTransport<'_, T> {
         self.call(|t| t.push(changes))
     }
 
-    fn pull(&self, cursor: i64, limit: usize) -> SyncResult<Vec<RemoteFieldValue>> {
+    fn pull(&self, cursor: i64, limit: usize) -> SyncResult<PulledBatch> {
         self.call(|t| t.pull(cursor, limit))
     }
 }
@@ -95,7 +95,7 @@ mod tests {
         auth.reject_all_access_tokens();
 
         let transport = AuthedTransport::new(server.connect(), &session);
-        assert!(transport.pull(0, 10).unwrap().is_empty());
+        assert!(transport.pull(0, 10).unwrap().values.is_empty());
         assert_eq!(auth.count("refresh"), 1);
         // The refreshed token is reused for the next call.
         transport.pull(0, 10).unwrap();
@@ -112,7 +112,7 @@ mod tests {
             fn push(&self, _: &[PushChange]) -> SyncResult<PushOutcome> {
                 unreachable!()
             }
-            fn pull(&self, _: i64, _: usize) -> SyncResult<Vec<RemoteFieldValue>> {
+            fn pull(&self, _: i64, _: usize) -> SyncResult<PulledBatch> {
                 Err(crate::sync::SyncError::Auth {
                     status: 401,
                     code: None,

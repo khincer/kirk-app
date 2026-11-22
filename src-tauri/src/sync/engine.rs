@@ -138,18 +138,24 @@ impl SyncEngine {
                 })?,
                 None => 0,
             };
-            let page = transport.pull(cursor, page_size)?;
-            if page.iter().any(|v| v.server_seq <= cursor) {
+            let batch = transport.pull(cursor, page_size)?;
+            let Some(max_seq) = batch.max_seq else {
+                return Ok(());
+            };
+            if max_seq <= cursor || batch.values.iter().any(|v| v.server_seq <= cursor) {
                 return Err(SyncError::Protocol(
                     "pull returned values at or before the cursor".into(),
                 ));
             }
-            let applied = store.with_store(|s| s.apply_remote(&page))?;
-            report.pulled += page.len();
+            let applied = store.with_store(|s| {
+                let applied = s.apply_remote(&batch.values)?;
+                // Rows of unknown record types are not applied, but the
+                // cursor must still move past them.
+                s.advance_server_cursor(max_seq)?;
+                Ok(applied)
+            })?;
+            report.pulled += batch.values.len();
             report.conflicts += applied.conflicts;
-            if page.len() < page_size {
-                return Ok(());
-            }
         }
     }
 }
@@ -163,6 +169,7 @@ mod tests {
     use crate::core::merge::{Conflict, OccurrenceFieldConflict, Side};
     use crate::core::store::{ConflictChoice, RecordType, RemoteFieldValue};
     use crate::sync::memory::MemoryTransport;
+    use crate::sync::transport::PulledBatch;
     use chrono::{TimeZone, Utc};
 
     fn engine() -> SyncEngine {
@@ -217,7 +224,7 @@ mod tests {
                 drop(store);
                 self.server.push(changes)
             }
-            fn pull(&self, cursor: i64, limit: usize) -> SyncResult<Vec<RemoteFieldValue>> {
+            fn pull(&self, cursor: i64, limit: usize) -> SyncResult<PulledBatch> {
                 assert!(self.store.try_lock().is_ok(), "store locked during pull");
                 self.server.pull(cursor, limit)
             }
@@ -537,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn pull_follows_pages_until_a_short_page() {
+    fn pull_follows_pages_until_an_empty_one() {
         let server = MemoryTransport::new();
         let mut a = Store::open_in_memory().unwrap();
         let item = a.create_item(&new_item("Paged")).unwrap();
@@ -553,9 +560,35 @@ mod tests {
         assert_eq!(report.pulled, ItemField::ALL.len());
         assert_eq!(
             server.pull_calls().into_iter().skip(1).collect::<Vec<_>>(),
-            vec![(0, 3), (3, 3), (6, 3), (9, 3)]
+            vec![(0, 3), (3, 3), (6, 3), (9, 3), (10, 3)]
         );
         assert_eq!(b.get_item(item.id).unwrap().unwrap().title, "Paged");
+    }
+
+    #[test]
+    fn cursor_advances_past_unknown_rows() {
+        /// Serves one batch holding only a row of an unknown type, then
+        /// nothing more.
+        struct OnlyUnknown;
+        impl SyncTransport for OnlyUnknown {
+            fn push(
+                &self,
+                _: &[crate::core::store::PushChange],
+            ) -> SyncResult<crate::sync::PushOutcome> {
+                unreachable!()
+            }
+            fn pull(&self, cursor: i64, _: usize) -> SyncResult<PulledBatch> {
+                Ok(PulledBatch {
+                    values: Vec::new(),
+                    max_seq: (cursor < 9).then_some(9),
+                })
+            }
+        }
+        let mut store = Store::open_in_memory().unwrap();
+
+        engine().sync_once(&mut store, &OnlyUnknown).unwrap();
+
+        assert_eq!(store.server_cursor().unwrap().as_deref(), Some("9"));
     }
 
     #[test]
